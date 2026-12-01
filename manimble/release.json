@@ -1,6 +1,6 @@
 {
   "plugin": "manimble",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "packageFiles": [
     "adapter.py",
     "live.py",
