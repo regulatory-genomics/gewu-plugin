@@ -13,8 +13,8 @@ import zipfile
 
 
 PLUGIN = Path(__file__).resolve().parents[1]
-TOOLS = {"describe", "source", "state", "scene", "render", "edit_source", "slide", "copy", "insert", "edit", "undo",
-         "redo", "export", "image_upload"}
+TOOLS = {"describe", "source", "state", "scene", "render", "edit_source", "slide", "copy", "insert", "edit", "notes",
+         "undo", "redo", "export", "image_upload"}
 
 
 def load_adapter():

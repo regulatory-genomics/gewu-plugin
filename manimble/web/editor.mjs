@@ -271,10 +271,48 @@ async function loadScene(name) {
   saved = {...saved, selection: sel};
   await draw();
   renderBuilds();
+  renderNotes();
   setStatus(`${name} · ${data.builds} build${data.builds === 1 ? '' : 's'}`);
   saveState();
   report();
 }
+
+// -- speaker notes ---------------------------------------------------------
+
+// Build 1 shows the slide's own notes (the ones a presenter always sees); later
+// builds have notes of their own, kept on the next_slide() that starts them.
+function notesOfCurrent() {
+  if (!data) return '';
+  return build > 0 ? (data.buildNotes?.[build] ?? '') : (data.notes ?? '');
+}
+
+function renderNotes() {
+  const field = el('notes');
+  field.disabled = !data;
+  el('notes-label').textContent = data && data.builds > 1
+    ? `Notes · build ${build + 1}` : 'Notes';
+  // Never overwrite what the user is typing: a render may land mid-sentence.
+  if (document.activeElement !== field) field.value = notesOfCurrent();
+}
+
+async function saveNotes() {
+  if (!data || !current) return;
+  const field = el('notes');
+  const text = field.value;
+  if (text === notesOfCurrent()) return;
+  const args = {scene: current, text, ...(build > 0 ? {stop: build} : {})};
+  await run('notes', args);
+}
+
+el('notes').addEventListener('change', () => { saveNotes().catch((error) => setStatus(error.message, true)); });
+el('notes').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+    event.preventDefault();
+    el('notes').blur();
+  }
+  // the canvas shortcuts must not run while a note is being written
+  event.stopPropagation();
+});
 
 function renderBuilds() {
   const group = el('builds');
@@ -285,7 +323,13 @@ function renderBuilds() {
     button.textContent = String(index + 1);
     button.setAttribute('aria-pressed', String(index === build));
     button.setAttribute('aria-label', `Build ${index + 1}`);
-    button.addEventListener('click', () => { build = index; draw().catch((error) => setStatus(error.message, true)); saveState(); renderBuilds(); });
+    button.addEventListener('click', () => {
+      build = index;
+      draw().catch((error) => setStatus(error.message, true));
+      renderNotes();
+      saveState();
+      renderBuilds();
+    });
     group.append(button);
   }
 }

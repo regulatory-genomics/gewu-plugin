@@ -34,7 +34,7 @@ The web editor is that second client, and every canvas gesture is one engine
 
 Edits go through the engine's own commands, so the canvas, the source file and
 the PowerPoint export all describe the same deck. Tool surface: `state`, `scene`,
-`slide`, `copy`, `insert`, `edit`, `undo`, `redo`, plus `describe`, `render`,
+`slide`, `copy`, `insert`, `edit`, `notes`, `undo`, `redo`, plus `describe`, `render`,
 `edit_source` and `export`.
 
 On the canvas: Ctrl/Cmd+C copies the selected objects, Ctrl/Cmd+V pastes them as a
@@ -42,6 +42,12 @@ new copy, and Ctrl/Cmd+D duplicates them (or the slide when nothing is selected)
 Insert > Text arms placement, so the next click on the slide decides where the text
 goes. A copy pastes at the position its code puts it, so a text whose source has no
 `move_to` lands where it was, exactly on top of the original.
+
+Speaker notes live under the slide list: the box shows the slide's notes (a
+presenter always sees them) and, on a later build, that build's own notes. Writing
+them is a normal deck edit — it goes into the source as `next_slide(notes=...)` (or
+the build's notes) and can be undone. Build 1's notes and a build's own notes are
+kept apart, the way Manim Slides shows them.
 
 From this directory, build a local package with the host's matching Python SDK
 (use a fresh output directory):

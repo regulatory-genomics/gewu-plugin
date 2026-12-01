@@ -154,6 +154,19 @@ class RealEngine(unittest.TestCase):
         self.assertEqual(1, len(shapes))
         self.assertEqual(Path(scene["stops"][0]["png"]).read_bytes(), shapes[0].image.blob)
 
+    def test_notes_round_trip(self):
+        deck = self.workspace / "deck/slides.py"
+        deck.write_text(deck.read_text().replace(
+            "def construct(self):",
+            'def construct(self):\n        self.next_slide(notes="Existing note")  # manimble notes'))
+        self.assertEqual("Existing note", self.call("scene", scene="Fidelity")["data"]["notes"])
+
+        self.call("notes", scene="Fidelity", text="Written from the panel")
+        self.assertIn("Written from the panel", deck.read_text())
+        self.assertEqual("Written from the panel", self.call("scene", scene="Fidelity")["data"]["notes"])
+        self.call("undo")
+        self.assertEqual("Existing note", self.call("scene", scene="Fidelity")["data"]["notes"])
+
     def test_drawn_text_decoration_is_refused_not_lost(self):
         self.call("scene", scene="Fidelity")
         scene = self.instance.engine.request("scene", name="Fidelity")

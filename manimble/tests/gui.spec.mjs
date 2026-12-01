@@ -142,6 +142,36 @@ export function register({test, expect, startFixture}) {
       expect(Math.abs(placed.y + placed.height / 2 - (box.y + at.y))).toBeLessThan(8);
     } finally { await fixture.close(); }
   });
+  test('speaker notes are shown and stay editable in the preview', async ({page}) => {
+    test.setTimeout(240000);
+    const fixture = await startFixture({settings:{python:process.env.MANIMBLE_ENGINE_PYTHON, engineRoot:process.env.MANIMBLE_ENGINE_ROOT}});
+    try {
+      await cp(new URL('../fixtures/deck/', import.meta.url), join(fixture.root, 'deck'), {recursive:true});
+      const deck = join(fixture.root, 'deck/slides.py');
+      // a deck that already carries notes: the panel must show them, not an empty box
+      await writeFile(deck, (await readFile(deck,'utf8')).replace('def construct(self):',
+        'def construct(self):\n        self.next_slide(notes="Existing note")  # manimble notes'));
+      await page.goto(fixture.url);
+      await expect(page.getByRole('textbox',{name:'Message'})).toBeEnabled();
+      await page.getByRole('button',{name:'Show files',exact:true}).click();
+      await page.getByRole('tab',{name:'PREVIEW'}).click();
+      page.once('dialog', dialog => dialog.accept('deck'));
+      await page.locator('.plugin-row').filter({hasText:'Manimble'}).getByRole('button', {name:'Open…', exact:true}).click();
+      const editor = page.frameLocator('iframe[title="Slide editor"]');
+      const notes = editor.locator('#notes');
+      await expect(notes).toHaveValue('Existing note', {timeout:120000});
+
+      await notes.fill('Written from the preview');
+      await notes.press('Control+Enter');
+      await expect.poll(() => readFile(deck,'utf8'), {timeout:60000}).toContain('Written from the preview');
+      await expect(notes).toHaveValue('Written from the preview', {timeout:120000});
+
+      // notes are a normal deck edit: undo takes them back
+      await editor.getByRole('button',{name:'Undo',exact:true}).click();
+      await expect.poll(() => readFile(deck,'utf8'), {timeout:60000}).not.toContain('Written from the preview');
+      await expect(notes).toHaveValue('Existing note', {timeout:120000});
+    } finally { await fixture.close(); }
+  });
   test('floating assistant preserves slide selection, image editing and export', async ({page}) => {
     test.setTimeout(300000);
     const fixture = await startFixture({settings:{python:process.env.MANIMBLE_ENGINE_PYTHON,engineRoot:process.env.MANIMBLE_ENGINE_ROOT}});

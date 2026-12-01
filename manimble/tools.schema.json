@@ -813,6 +813,46 @@
     }
   },
   {
+    "name": "notes",
+    "description": "Speaker notes of a slide, or of one of its builds (a build is a next_slide() pause).",
+    "effect": "write",
+    "target": "backend",
+    "exposeToAgent": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scene"
+      ],
+      "properties": {
+        "scene": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "stop": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "outputSchema": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "hidden": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  {
     "name": "undo",
     "description": "Undo the last deck edit.",
     "effect": "write",

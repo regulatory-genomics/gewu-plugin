@@ -428,6 +428,8 @@ class Adapter:
                         "builds": len(scene["stops"]),
                         "stops": stops,
                         "objects": objects, "source": source, "text": scene["source"]["text"],
+                        "notes": scene.get("notes") or "", "buildNotes": scene.get("buildNotes") or [],
+                        "altText": scene.get("altText") or "",
                         "frames": frames, "revision": self.deck_revision()}, [source, *frames])
 
     def foreground_call(self, tool, args, context, control):
@@ -439,6 +441,8 @@ class Adapter:
             return self.scene(args["scene"], control)
         if tool in ("slide", "insert", "edit", "undo", "redo"):
             return self.write(tool, args, control)
+        if tool == "notes":
+            return self.write("notes", {**args, "op": "set"}, control)
         if tool == "copy":
             scene = self.engine.request("copy", scene=args["scene"], stop=int(args.get("stop") or 0),
                                         oids=[str(oid) for oid in args.get("oids") or []])
