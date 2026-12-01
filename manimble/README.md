@@ -40,8 +40,10 @@ the PowerPoint export all describe the same deck. Tool surface: `state`, `scene`
 On the canvas: Ctrl/Cmd+C copies the selected objects, Ctrl/Cmd+V pastes them as a
 new copy, and Ctrl/Cmd+D duplicates them (or the slide when nothing is selected).
 Insert > Text arms placement, so the next click on the slide decides where the text
-goes. A copy pastes at the position its code puts it, so a text whose source has no
-`move_to` lands where it was, exactly on top of the original.
+goes. A new text still says "Text"; double-clicking it selects that word, so typing
+replaces the placeholder instead of leaving four letters to delete. A copy pastes at
+the position its code puts it, so a text whose source has no `move_to` lands where it
+was, exactly on top of the original.
 
 Speaker notes live under the slide list: the box shows the slide's notes (a
 presenter always sees them) and, on a later build, that build's own notes. Writing

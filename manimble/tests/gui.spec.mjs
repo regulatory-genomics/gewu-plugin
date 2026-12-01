@@ -136,10 +136,23 @@ export function register({test, expect, startFixture}) {
       const at = {x: Math.round(box.width * 0.3), y: Math.round(box.height * 0.7)};
       await canvas.click({position: at});
       await expect(hits).toHaveCount(5, {timeout:120000});
-      const placed = await editor.locator('.hit[aria-label^="text"]').last().boundingBox();
+      const fresh = editor.locator('.hit[aria-label="text Text"]');
+      const placed = await fresh.boundingBox();
       // The text is centred on the click, not on the slide.
       expect(Math.abs(placed.x + placed.width / 2 - (box.x + at.x))).toBeLessThan(8);
       expect(Math.abs(placed.y + placed.height / 2 - (box.y + at.y))).toBeLessThan(8);
+
+      // A text that still says "Text" opens with that word selected, so typing replaces it.
+      await fresh.dblclick();
+      const inline = editor.locator('#inline');
+      await expect(inline).toHaveValue('Text', {timeout:30000});
+      expect(await inline.evaluate((area) => [area.selectionStart, area.selectionEnd])).toEqual([0, 4]);
+      await page.keyboard.type('Written over the placeholder');
+      await inline.press('Control+Enter');
+      await expect.poll(() => readFile(join(fixture.root,'deck/slides.py'),'utf8'), {timeout:60000})
+        .toContain('Written over the placeholder');
+      await expect(editor.locator('.hit[aria-label="text Written over the placeholder"]')).toHaveCount(1, {timeout:60000});
+      expect(await readFile(join(fixture.root,'deck/slides.py'),'utf8')).not.toContain('Text("Text"');
     } finally { await fixture.close(); }
   });
   test('speaker notes are shown and stay editable in the preview', async ({page}) => {

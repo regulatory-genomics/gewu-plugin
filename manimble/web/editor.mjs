@@ -21,6 +21,8 @@ let queue = Promise.resolve();
 let scale = 1;               // canvas pixels per frame pixel
 let sel = [];                // primary object first
 let drag = null;
+const NEW_TEXT = 'Text';     // what an inserted text says until it is written over
+const untouched = new Set(); // object ids still holding that word: opening one selects it
 let placing = null;          // text waiting for a click on the slide
 let copied = null;           // the code Copy took, for Paste
 let pasted = 0;              // each paste steps a little further down-right
@@ -744,6 +746,12 @@ async function writeAndRefresh(tool, args) {
   if (tool === 'insert' && args.kind === 'image') {
     select(Object.keys(data?.objects ?? {}).filter(oid => objectInfo(oid).loc === `${result.data.file}:${result.data.line}` && kindOf(oid) === 'image'));
   }
+  if (tool === 'insert' && args.kind === 'text') {
+    const made = Object.keys(data?.objects ?? {}).filter(
+      (oid) => objectInfo(oid).loc === `${result.data.file}:${result.data.line}` && isText(oid));
+    select(made);
+    if (args.value === NEW_TEXT) for (const oid of made) untouched.add(oid);
+  }
   await renderSlides();
   if (current) setStatus(`Saved ${current}`);
   return result;
@@ -916,12 +924,17 @@ async function editText(oid) {
   });
   el('canvas').append(area);
   area.focus();
-  area.setSelectionRange(area.value.length, area.value.length);
+  // A text just inserted still says "Text": select it so typing replaces it instead of
+  // making the user delete four letters by hand.
+  if (untouched.has(String(oid))) area.select();
+  else area.setSelectionRange(area.value.length, area.value.length);
   let finished = false;
   const done = (save) => {
     if (finished) return;
     finished = true;
     area.remove();
+    // once it says something else it is the user's text, not a placeholder
+    if (area.value !== NEW_TEXT) untouched.delete(String(oid));
     if (save && area.value !== (info.value ?? '')) {
       commit([{scene: current, op: 'text', oid, value: area.value}]);
     }
@@ -950,7 +963,8 @@ canvas.addEventListener('pointerdown', (event) => {
   if (event.button !== 0) return;
   if (event.target.closest('#inline')) return;
   canvas.focus();
-  if (placing && !event.target.closest('.hit, .handle')) {
+  // While placing, any click places the text — including on top of another object.
+  if (placing) {
     const point = framePoint(event);
     const value = placing;
     placing = null;
@@ -1035,7 +1049,7 @@ bind('undo', () => run('undo'));
 bind('redo', () => run('redo'));
 // Text lands where the slide is clicked, not in the middle of the page.
 bind('insert-text', () => {
-  placing = el('text').value.trim() || 'Text';
+  placing = el('text').value.trim() || NEW_TEXT;
   el('canvas').style.cursor = 'crosshair';
   setStatus('Click on the slide where the text goes');
   el('canvas').focus();
