@@ -21,6 +21,9 @@ let queue = Promise.resolve();
 let scale = 1;               // canvas pixels per frame pixel
 let sel = [];                // primary object first
 let drag = null;
+let placing = null;          // text waiting for a click on the slide
+let copied = null;           // the code Copy took, for Paste
+let pasted = 0;              // each paste steps a little further down-right
 let firstLoad = true;
 const urls = new Map();
 
@@ -648,6 +651,44 @@ function run(tool, args = {}) {
   return queue;
 }
 
+async function copySelection() {
+  if (!sel.length) { setStatus('Select the objects to copy'); return; }
+  const result = await invoke('copy', {scene: current, stop: build, oids: sel});
+  const items = result.data.items;
+  copied = items.filter((item) => item.code);
+  pasted = 0;
+  const left = items.length - copied.length;
+  setStatus(left ? `Copied ${copied.length} · ${left} cannot travel as code` : `Copied ${copied.length}`);
+}
+
+async function insertCopied() {
+  if (!copied?.length) { setStatus('Nothing to paste'); return; }
+  const shift = 16 * ++pasted;
+  const lines = [];
+  for (const item of copied) {
+    const result = await writeAndRefresh('insert', {scene: current, stop: build, kind: 'code', code: item.code,
+      box: [item.box[0] + shift, item.box[1] + shift, item.box[2] + shift, item.box[3] + shift]});
+    lines.push(`${result.data.file}:${result.data.line}`);
+  }
+  const objects = data?.objects ?? {};
+  select(Object.keys(objects).filter((oid) => lines.includes(objects[oid].loc)));
+}
+
+function pasteCopied() {
+  queue = queue.then(insertCopied, insertCopied).catch((error) => setStatus(error.message, true));
+  return queue;
+}
+
+function duplicateObjects() {
+  // Copy is a read: it must not wait on the queue, or the paste it queues would wait on itself.
+  const task = async () => {
+    await copySelection();
+    if (copied?.length) await insertCopied();
+  };
+  queue = queue.then(task, task).catch((error) => setStatus(error.message, true));
+  return queue;
+}
+
 async function writeAndRefresh(tool, args) {
   setStatus(`Saving ${tool}…`);
   const result = await invoke(tool, args);
@@ -661,6 +702,7 @@ async function writeAndRefresh(tool, args) {
   }
   await renderSlides();
   if (current) setStatus(`Saved ${current}`);
+  return result;
 }
 
 function importImage(file) {
@@ -864,6 +906,15 @@ canvas.addEventListener('pointerdown', (event) => {
   if (event.button !== 0) return;
   if (event.target.closest('#inline')) return;
   canvas.focus();
+  if (placing && !event.target.closest('.hit, .handle')) {
+    const point = framePoint(event);
+    const value = placing;
+    placing = null;
+    el('canvas').style.cursor = '';
+    run('insert', {scene: current, stop: build, kind: 'text', value,
+      sx: point.x, sy: point.y, ex: point.x, ey: point.y});
+    return;
+  }
   const handle = event.target.closest('.handle');
   if (handle) { startResize(event, handle.dataset.handle); return; }
   const hit = event.target.closest('.hit');
@@ -885,10 +936,32 @@ window.addEventListener('pointermove', (event) => { if (drag) updateDrag(event);
 window.addEventListener('pointerup', (event) => { if (drag) endDrag(event); });
 
 canvas.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape') { select([]); return; }
+  if (event.key === 'Escape') {
+    if (placing) { placing = null; el('canvas').style.cursor = ''; setStatus(''); return; }
+    select([]);
+    return;
+  }
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
     event.preventDefault();
     run(event.shiftKey ? 'redo' : 'undo');
+    return;
+  }
+  // Only swallow these when there is something of our own to act on: an image paste
+  // must still reach the canvas `paste` event.
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'c' && sel.length) {
+    event.preventDefault();
+    copySelection();
+    return;
+  }
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'v' && copied?.length) {
+    event.preventDefault();
+    pasteCopied();
+    return;
+  }
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'd') {
+    // Keynote's rule: objects when something is selected, otherwise the slide
+    event.preventDefault();
+    if (sel.length) duplicateObjects(); else run('slide', {op: 'duplicate', scene: current});
     return;
   }
   if (!sel.length) return;
@@ -916,9 +989,12 @@ bind('up', () => run('slide', {op: 'up', scene: current}));
 bind('down', () => run('slide', {op: 'down', scene: current}));
 bind('undo', () => run('undo'));
 bind('redo', () => run('redo'));
+// Text lands where the slide is clicked, not in the middle of the page.
 bind('insert-text', () => {
-  const value = el('text').value.trim() || 'Text';
-  run('insert', {scene: current, kind: 'text', value});
+  placing = el('text').value.trim() || 'Text';
+  el('canvas').style.cursor = 'crosshair';
+  setStatus('Click on the slide where the text goes');
+  el('canvas').focus();
 });
 bind('insert-rect', () => run('insert', {scene: current, kind: 'rectangle'}));
 bind('insert-circle', () => run('insert', {scene: current, kind: 'circle'}));
@@ -956,7 +1032,9 @@ el('export').addEventListener('click', async () => {
     link.href = `${url}${url.includes('?') ? '&' : '?'}download=1`;
     link.hidden = false;
     link.textContent = 'Download PowerPoint';
-    setStatus('PowerPoint ready');
+    // Not a check that the receiver has them: say which fonts the file asks for.
+    const fonts = result.data?.fonts ?? [];
+    setStatus(fonts.length ? `PowerPoint ready · needs ${fonts.join(', ')}` : 'PowerPoint ready');
   } catch (error) { setStatus(error.message, true); }
 });
 

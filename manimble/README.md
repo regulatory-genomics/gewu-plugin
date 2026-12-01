@@ -34,8 +34,14 @@ The web editor is that second client, and every canvas gesture is one engine
 
 Edits go through the engine's own commands, so the canvas, the source file and
 the PowerPoint export all describe the same deck. Tool surface: `state`, `scene`,
-`slide`, `insert`, `edit`, `undo`, `redo`, plus `describe`, `render`,
+`slide`, `copy`, `insert`, `edit`, `undo`, `redo`, plus `describe`, `render`,
 `edit_source` and `export`.
+
+On the canvas: Ctrl/Cmd+C copies the selected objects, Ctrl/Cmd+V pastes them as a
+new copy, and Ctrl/Cmd+D duplicates them (or the slide when nothing is selected).
+Insert > Text arms placement, so the next click on the slide decides where the text
+goes. A copy pastes at the position its code puts it, so a text whose source has no
+`move_to` lands where it was, exactly on top of the original.
 
 From this directory, build a local package with the host's matching Python SDK
 (use a fresh output directory):
@@ -57,8 +63,19 @@ export returns a new `.pptx` only after Manimble completes and the file is valid
 Ordinary text can be editable in PowerPoint; many shapes and effects are rendered
 as images. TeX slides need the engine's TeX dependencies.
 
+Editable text keeps the slide's character colours, bold/italic, paragraph alignment,
+line spacing, position, rotation and font size, and reports the font families the file
+needs; the receiver must have them (nothing is embedded). Text whose geometry a text
+box cannot carry (uneven stretching, shear, mirrored, or a glyph count that changed
+after it was created) fails the export with a message naming the slide and build
+instead of being approximated; `editableText: false` exports exact pictures instead.
+Editable text keeps its existing line breaks, and a text sized by the constructor's
+`width=`/`height=` exports at its nominal font size. Text written without `font=`
+keeps the file's theme font, so set the font on a slide whose typeface matters.
+
 For a real engine test set `MANIMBLE_ENGINE_PYTHON`, `MANIMBLE_REQUIRE_REAL=1` and
-`PYTHONPATH="$GEWU/sdk/python"`, then run `python3 -m unittest discover -s tests`.
+`PYTHONPATH="$GEWU/sdk/python"`, then run `python3 -m unittest discover -s tests`
+with the engine's own interpreter (it has `python-pptx`).
 Browser tests use the GeWu Playwright harness: set `GEWU_APP_PLUGIN` to the
 unpacked package (including its SDK), `GEWU_APP_SPEC` to `tests/gui.spec.mjs`,
 and `MANIMBLE_ENGINE_ROOT` to this directory's `engine`, then run

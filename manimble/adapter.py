@@ -179,6 +179,7 @@ class Engine:
                 raise ProtocolError("CANCELLED", "Manimble confirmed that export stopped")
             if event["phase"] != "done" or event.get("path") != str(path):
                 raise ProtocolError("EXPORT_FAILED", str(event.get("error") or "Export did not confirm the expected file"))
+            return event
         finally:
             with self.lock:
                 self.export_events = None
@@ -438,6 +439,15 @@ class Adapter:
             return self.scene(args["scene"], control)
         if tool in ("slide", "insert", "edit", "undo", "redo"):
             return self.write(tool, args, control)
+        if tool == "copy":
+            scene = self.engine.request("copy", scene=args["scene"], stop=int(args.get("stop") or 0),
+                                        oids=[str(oid) for oid in args.get("oids") or []])
+            if not scene.get("ok"):
+                raise ProtocolError("COPY_FAILED", str(scene.get("error") or "Copy refused")[:2000])
+            # pictures stay in the engine: only code travels, so a paste costs no upload
+            items = [{key: value for key, value in item.items() if key != "pictures"}
+                     for item in scene.get("items") or []]
+            return success({"items": items, "file": scene.get("file")})
         if tool == "render":
             control.progress(f"Rendering {args['scene']}")
             scene = self.engine.request("scene", name=args["scene"], control=control)
@@ -479,11 +489,12 @@ class Adapter:
             output.mkdir(parents=True, exist_ok=False)
             path = output / "deck.pptx"
             control.progress("Exporting deck to PowerPoint")
-            self.engine.export(path, control, args)
+            exported = self.engine.export(path, control, args)
             with zipfile.ZipFile(path) as pptx:
                 if "ppt/presentation.xml" not in pptx.namelist():
                     raise ProtocolError("EXPORT_FAILED", "Manimble did not write a readable presentation")
-            return success({"format": "pptx"}, [self.reference(path.resolve(), "manimble.pptx")])
+            return success({"format": "pptx", "fonts": (exported or {}).get("fonts") or []},
+                           [self.reference(path.resolve(), "manimble.pptx")])
         raise ProtocolError("INVALID_CALL", "Unsupported Manimble tool")
 
     def clear_upload(self):

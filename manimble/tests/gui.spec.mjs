@@ -99,6 +99,49 @@ export function register({test, expect, startFixture}) {
       await expect(label).toHaveAttribute('aria-label', /Changed from outside/, {timeout:120000});
     } finally { await fixture.close(); }
   });
+  test('copy, paste and duplicate objects, and insert text where the pointer is', async ({page}) => {
+    test.setTimeout(240000);
+    const fixture = await startFixture({settings:{python:process.env.MANIMBLE_ENGINE_PYTHON, engineRoot:process.env.MANIMBLE_ENGINE_ROOT}});
+    try {
+      await cp(new URL('../fixtures/deck/', import.meta.url), join(fixture.root, 'deck'), {recursive:true});
+      await page.goto(fixture.url);
+      await expect(page.getByRole('textbox',{name:'Message'})).toBeEnabled();
+      await page.getByRole('button',{name:'Show files',exact:true}).click();
+      await page.getByRole('tab',{name:'PREVIEW'}).click();
+      page.once('dialog', dialog => dialog.accept('deck'));
+      await page.locator('.plugin-row').filter({hasText:'Manimble'}).getByRole('button', {name:'Open…', exact:true}).click();
+      const editor = page.frameLocator('iframe[title="Slide editor"]');
+      const hits = editor.locator('.hit');
+      const canvas = editor.locator('#canvas');
+      await expect(hits).toHaveCount(2, {timeout:120000});
+
+      // Copy then paste the text: a second text appears and the new one is selected.
+      await editor.locator('.hit[aria-label^="text"]').click();
+      await canvas.press('Control+c');
+      await expect(editor.locator('#status')).toHaveText('Copied 1', {timeout:60000});
+      await canvas.press('Control+v');
+      await expect(hits).toHaveCount(3, {timeout:120000});
+      // Duplicate keeps the same rule: objects when something is selected.
+      await canvas.press('Control+d');
+      await expect(hits).toHaveCount(4, {timeout:120000});
+      // The deck really gained the code, not just the canvas.
+      await expect.poll(() => readFile(join(fixture.root,'deck/slides.py'),'utf8'), {timeout:60000})
+        .toMatch(/[\s\S]*Text\("GeWu slide fixture"\)[\s\S]*Text\("GeWu slide fixture"\)/);
+
+      // Insert > Text arms placement; the next click decides where it lands.
+      await editor.locator('.insert-menu').click();
+      await editor.getByRole('button',{name:'Text',exact:true}).click();
+      await expect(editor.locator('#status')).toContainText('Click on the slide');
+      const box = await canvas.boundingBox();
+      const at = {x: Math.round(box.width * 0.3), y: Math.round(box.height * 0.7)};
+      await canvas.click({position: at});
+      await expect(hits).toHaveCount(5, {timeout:120000});
+      const placed = await editor.locator('.hit[aria-label^="text"]').last().boundingBox();
+      // The text is centred on the click, not on the slide.
+      expect(Math.abs(placed.x + placed.width / 2 - (box.x + at.x))).toBeLessThan(8);
+      expect(Math.abs(placed.y + placed.height / 2 - (box.y + at.y))).toBeLessThan(8);
+    } finally { await fixture.close(); }
+  });
   test('floating assistant preserves slide selection, image editing and export', async ({page}) => {
     test.setTimeout(300000);
     const fixture = await startFixture({settings:{python:process.env.MANIMBLE_ENGINE_PYTHON,engineRoot:process.env.MANIMBLE_ENGINE_ROOT}});

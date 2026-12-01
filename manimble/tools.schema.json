@@ -406,25 +406,152 @@
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["offset", "totalBytes", "mimeType", "contentBase64"],
+      "required": [
+        "offset",
+        "totalBytes",
+        "mimeType",
+        "contentBase64"
+      ],
       "properties": {
-        "uploadId": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
-        "offset": {"type": "integer", "minimum": 0, "maximum": 20971520},
-        "totalBytes": {"type": "integer", "minimum": 1, "maximum": 20971520},
-        "mimeType": {"enum": ["image/png", "image/jpeg"]},
-        "contentBase64": {"type": "string", "minLength": 4, "maxLength": 349528}
+        "uploadId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 20971520
+        },
+        "totalBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20971520
+        },
+        "mimeType": {
+          "enum": [
+            "image/png",
+            "image/jpeg"
+          ]
+        },
+        "contentBase64": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 349528
+        }
       }
     },
     "outputSchema": {
       "type": "object",
-      "required": ["uploadId", "nextOffset", "complete"],
+      "required": [
+        "uploadId",
+        "nextOffset",
+        "complete"
+      ],
       "properties": {
-        "uploadId": {"type": "string"},
-        "nextOffset": {"type": "integer"},
-        "complete": {"type": "boolean"},
-        "assetId": {"type": "string"},
-        "width": {"type": "integer"},
-        "height": {"type": "integer"}
+        "uploadId": {
+          "type": "string"
+        },
+        "nextOffset": {
+          "type": "integer"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "assetId": {
+          "type": "string"
+        },
+        "width": {
+          "type": "integer"
+        },
+        "height": {
+          "type": "integer"
+        }
+      }
+    }
+  },
+  {
+    "name": "copy",
+    "description": "What Copy puts on the clipboard for objects of a slide: the code that makes each again, where it was, and why it cannot travel as code.",
+    "effect": "read",
+    "target": "backend",
+    "exposeToAgent": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scene"
+      ],
+      "properties": {
+        "scene": {
+          "type": "string"
+        },
+        "stop": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "oids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "kind",
+              "box",
+              "at"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string"
+              },
+              "code": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "why": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "text": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "at": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              },
+              "box": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              }
+            }
+          }
+        }
       }
     }
   },
@@ -458,14 +585,16 @@
             "arrow",
             "darrow",
             "table",
-            "image"
+            "image",
+            "code"
           ]
         },
         "value": {
           "type": "string"
         },
         "assetId": {
-          "type": "string", "pattern": "^[0-9a-f]{64}\\.(png|jpg)$"
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}\\.(png|jpg)$"
         },
         "tex": {
           "type": "string"
@@ -488,6 +617,17 @@
         },
         "expected": {
           "type": "string"
+        },
+        "code": {
+          "type": "string"
+        },
+        "box": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 4,
+          "maxItems": 4
         }
       }
     },
@@ -754,6 +894,13 @@
       "properties": {
         "format": {
           "const": "pptx"
+        },
+        "fonts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Font families the document asks for; the receiver must have them."
         }
       }
     }
