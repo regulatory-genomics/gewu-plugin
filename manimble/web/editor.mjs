@@ -3,7 +3,6 @@
 // desktop app's rules: corner handles scale, text sides re-wrap, edges and
 // centres snap at 6px, shift locks an axis and option turns snapping off.
 const el = (id) => document.getElementById(id);
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const SNAP_PX = 6;
 const num = (value) => (typeof value === 'number' ? Math.round(value * 100) / 100 : value);
 
@@ -56,14 +55,17 @@ window.addEventListener('message', ({source, data: message, ports}) => {
     pending.set(++id, {resolve, reject});
     port.postMessage({id, method, params, viewEpoch: epoch});
   });
-  boot().catch((error) => setStatus(error.message, true));
+  boot().then(() => watchDeck()).catch((error) => setStatus(error.message, true));
 }, {once: true});
 
 async function invoke(tool, args = {}) {
   const {callId} = await rpc('callTool', {tool, args});
-  for (let tries = 0; tries < 4800; tries++) {
-    const call = await rpc('getCall', {callId});
-    if (call.status === 'running') { await sleep(250); continue; }
+  // The host answers when the call settles, so a completed call costs one
+  // round trip instead of a 250 ms polling tick.
+  const deadline = Date.now() + 30 * 60 * 1000;
+  while (Date.now() < deadline) {
+    const call = await rpc('waitCall', {callId, timeoutMs: 20000});
+    if (call.status === 'running') continue;
     if (call.status !== 'succeeded' || !call.result?.ok) {
       throw Error(call.result?.error?.message ?? `The ${tool} call ${call.status}`);
     }
@@ -76,6 +78,57 @@ async function resourceUrl(resource) {
   const key = `${resource.uri}@${resource.revision ?? ''}`;
   if (!urls.has(key)) urls.set(key, (await rpc('resolveResource', {resource})).url);
   return urls.get(key);
+}
+
+// -- layers ----------------------------------------------------------------
+
+// Resources are served `no-store`, so the browser forgets a slide the moment
+// it leaves the canvas. Keep decoded images here instead: resizing, switching
+// builds and returning to a slide then cost no request at all.
+const images = new Map();
+const IMAGE_CACHE_BYTES = 128 * 1024 * 1024;
+let drawToken = 0;
+
+const imageKey = (ref) => `${ref.uri}@${ref.revision ?? ''}`;
+
+async function preload(refs) {
+  const wanted = new Map();
+  for (const ref of refs) if (ref?.uri) wanted.set(imageKey(ref), ref);
+  const missing = [...wanted].filter(([key]) => !images.has(key)).map(([, ref]) => ref);
+  for (let start = 0; start < missing.length; start += 64) {
+    const chunk = missing.slice(start, start + 64);
+    let replies;
+    try {
+      replies = await rpc('resolveResources', {resources: chunk});
+    } catch (error) {
+      // A host without bulk resolution still serves one resource at a time.
+      replies = await Promise.all(chunk.map((ref) => rpc('resolveResource', {resource: ref}).catch(() => null)));
+    }
+    await Promise.all(chunk.map(async (ref, index) => {
+      const url = replies?.[index]?.url;
+      if (!url) return;
+      const image = new Image();
+      image.decoding = 'async';
+      image.src = url;
+      await image.decode().catch(() => {});
+      if (!image.naturalWidth || !image.naturalHeight) return;
+      images.set(imageKey(ref), {image, bytes: image.naturalWidth * image.naturalHeight * 4});
+    }));
+  }
+  let total = 0;
+  for (const entry of images.values()) total += entry.bytes;
+  for (const [key, entry] of images) {
+    if (total <= IMAGE_CACHE_BYTES) break;
+    images.delete(key);
+    total -= entry.bytes;
+  }
+}
+
+function imageNode(ref) {
+  const entry = ref?.uri ? images.get(imageKey(ref)) : null;
+  if (!entry) return null;
+  // A cached element can only sit in one place; identical content is rare.
+  return entry.image.isConnected ? entry.image.cloneNode() : entry.image;
 }
 
 function report() {
@@ -107,11 +160,67 @@ async function boot() {
 
 async function refreshDeck() {
   deck = (await invoke('state')).data;
+  deckRevision = deck.revision ?? null;
   scenes = deck.scenes;
   el('undo').disabled = !deck.canUndo;
   el('redo').disabled = !deck.canRedo;
   el('undo').title = deck.undoLabel ? `Undo ${deck.undoLabel}` : 'Undo';
   await renderSlides();
+}
+
+// A slide changed by an agent or another editor must show itself: the deck's
+// files are watched by the plugin, so this is a push, not a poll.
+let deckRevision = null;
+let following = false;
+
+async function refreshFromDisk() {
+  if (!rpc || following || !data) return;
+  following = true;
+  try {
+    const before = deckRevision;
+    await refreshDeck();
+    if (deckRevision === before) return;
+    if (!scenes.some((scene) => scene.name === current)) current = scenes[0]?.name ?? null;
+    if (current) await loadScene(current);
+  } catch (error) {
+    setStatus(error.message, true);
+  } finally {
+    following = false;
+  }
+}
+
+async function watchDeck() {
+  const resource = {uri: 'plugin://manimble/events', type: 'manimble.events', mimeType: 'text/event-stream'};
+  for (let attempt = 0; rpc; attempt++) {
+    try {
+      const {url} = await rpc('resolveResource', {resource});
+      const response = await fetch(url);
+      if (!response.ok || !response.body) throw Error(`The editor stream answered ${response.status}`);
+      const reader = response.body.getReader(), decoder = new TextDecoder();
+      let buffer = '';
+      for (;;) {
+        const {value, done} = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, {stream:true});
+        let cut;
+        while ((cut = buffer.indexOf('\n\n')) >= 0) {
+          const block = buffer.slice(0, cut);
+          buffer = buffer.slice(cut + 2);
+          for (const line of block.split('\n')) {
+            if (!line.startsWith('data: ')) continue;
+            const event = JSON.parse(line.slice(6));
+            // Waiting on the local queue keeps an outside change from landing
+            // in the middle of the user's own edit.
+            if (event.type === 'source' || event.type === 'resync') queue = queue.then(refreshFromDisk, refreshFromDisk);
+          }
+        }
+      }
+    } catch (error) {
+      if (!rpc) return;
+      setStatus(`Editor stream reconnecting: ${error.message}`, true);
+    }
+    await new Promise((resolve) => setTimeout(resolve, Math.min(1000 * (attempt + 1), 8000)));
+  }
 }
 
 async function renderSlides() {
@@ -223,17 +332,49 @@ async function draw() {
   canvas.style.width = `${Math.floor(width * scale) + 2}px`;
   canvas.style.height = `${Math.floor(height * scale) + 2}px`;
   stage.classList.toggle('canvas-overflow', width * scale > room.width || height * scale > room.height);
+
+  // The engine renders each stop as a background plus one image per object, so
+  // a move can be shown without waiting for a server render. Older records
+  // only carry the composite frame, which is still honoured.
+  const stop = data.stops?.[build] ?? {};
+  const sprites = stop.sprites ?? [];
+  const backdrop = stop.bg ?? data.frames[build];
+  const token = ++drawToken;
+  await preload([backdrop, ...sprites.map((sprite) => sprite.image)]);
+  if (token !== drawToken || !data || canvas.querySelector('#inline')) return;
   canvas.replaceChildren();
 
-  const image = document.createElement('img');
-  image.alt = `${current} build ${build + 1}`;
-  image.src = await resourceUrl(data.frames[build]);
-  canvas.append(image);
-
+  const frame = imageNode(backdrop);
+  if (frame) {
+    frame.className = 'frame';
+    Object.assign(frame.style, {position: 'absolute', left: '0', top: '0',
+      width: `${width * scale}px`, height: `${height * scale}px`, pointerEvents: 'none'});
+    frame.alt = `${current} build ${build + 1}`;
+    canvas.append(frame);
+  }
   const layer = document.createElement('div');
-  layer.id = 'objects';
+  layer.id = 'layers';
   layer.style.cssText = 'position:absolute;inset:0';
   canvas.append(layer);
+  for (const sprite of sprites) {
+    const node = imageNode(sprite.image);
+    if (!node) continue;
+    node.className = 'sprite';
+    node.dataset.oid = sprite.oid;
+    node.alt = '';
+    Object.assign(node.style, {position: 'absolute', pointerEvents: 'none',
+      left: `${sprite.x * scale}px`, top: `${sprite.y * scale}px`,
+      width: `${sprite.w * scale}px`, height: `${sprite.h * scale}px`,
+      // A cached element can come back from an earlier drag: drop its preview
+      // offset so the freshly rendered geometry wins.
+      transform: 'none', transformOrigin: 'center'});
+    layer.append(node);
+  }
+
+  const objects = document.createElement('div');
+  objects.id = 'objects';
+  objects.style.cssText = 'position:absolute;inset:0';
+  canvas.append(objects);
 
   const primary = sel[0];
   for (const [oid, [x0, y0, x1, y1]] of boxes()) {
@@ -257,7 +398,7 @@ async function draw() {
     hit.setAttribute('aria-selected', String(sel.includes(oid)));
     hit.setAttribute('aria-label', `${info.kind ?? 'object'} ${info.value ?? ''}`.trim());
     if (oid === primary) addHandles(hit, oid);
-    layer.append(hit);
+    objects.append(hit);
   }
   renderInspector();
   renderActions();
@@ -390,6 +531,9 @@ function updateDrag(event) {
   if (!drag) return;
   const p = framePoint(event);
   const hit = (oid) => el('canvas').querySelector(`.hit[data-oid="${oid}"]`);
+  // The object's own pixels follow the pointer; the server only ever confirms
+  // the position afterwards.
+  const sprite = (oid) => el('canvas').querySelector(`#layers .sprite[data-oid="${oid}"]`);
   if (drag.kind === 'move') {
     let dx = p.x - drag.start.x;
     let dy = p.y - drag.start.y;
@@ -403,6 +547,8 @@ function updateDrag(event) {
     for (const oid of sel) {
       const node = hit(oid);
       if (node) node.style.transform = `translate(${dx * scale}px, ${dy * scale}px)`;
+      const pixels = sprite(oid);
+      if (pixels) pixels.style.transform = `translate(${dx * scale}px, ${dy * scale}px)`;
     }
     showGuides(snapped.guides);
     return;
@@ -417,6 +563,8 @@ function updateDrag(event) {
     drag.moved = drag.moved || Math.abs(drag.ratio - 1) > 0.01;
     const node = hit(drag.oid);
     if (node) node.style.transform = `scale(${drag.ratio})`;
+    const pixels = sprite(drag.oid);
+    if (pixels) pixels.style.transform = `scale(${drag.ratio})`;
     return;
   }
   if (drag.kind === 'wrap') {

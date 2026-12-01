@@ -3,6 +3,7 @@
 import base64
 import fcntl
 import hashlib
+import importlib.util
 import itertools
 import json
 import os
@@ -25,6 +26,18 @@ MIME = {"manimble.source": "text/x-python", "manimble.preview": "image/png",
         "manimble.image": "image/png",
         "manimble.thumb": "image/jpeg",
         "manimble.pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation"}
+
+_LIVE = []
+
+
+def live_module():
+    """`live.py` ships beside this file, which is not always on sys.path (tests)."""
+    if not _LIVE:
+        spec = importlib.util.spec_from_file_location("manimble_live", Path(__file__).with_name("live.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _LIVE.append(module)
+    return _LIVE[0]
 
 
 def revision(path):
@@ -188,6 +201,7 @@ class Adapter:
         self.deck_lock = None
         self.foreground = threading.Lock()
         self.upload = None
+        self.live = None
 
     def activate(self, params):
         self.workspace = Path(params["workspaceRoot"]).resolve(strict=True)
@@ -247,10 +261,16 @@ class Adapter:
         except BaseException:
             self.deactivate({})
             raise
-        return {"tools": json.loads(Path(__file__).with_name("tools.schema.json").read_text()), "serviceEndpoints": []}
+        self.live = live_module().Live(self.deck)
+        self.live.start()
+        return {"tools": json.loads(Path(__file__).with_name("tools.schema.json").read_text()),
+                "serviceEndpoints": [self.live.endpoint()]}
 
     def deactivate(self, _params):
         self.clear_upload()
+        if self.live:
+            self.live.close()
+            self.live = None
         if self.engine:
             self.engine.close()
             self.engine = None
@@ -266,8 +286,13 @@ class Adapter:
                 "type": kind, "mimeType": mime, "revision": revision(path)}
 
     def resolve(self, ref):
-        path = from_uri(self.workspace, ref["uri"])
         kind = ref["type"]
+        if kind == "manimble.events":
+            if not self.live:
+                raise ProtocolError("STREAM_UNAVAILABLE", "The editor stream is not running")
+            return {"kind": "service", "serviceId": "live", "path": "/events",
+                    "mimeType": "text/event-stream", "revision": "1"}
+        path = from_uri(self.workspace, ref["uri"])
         if not ((kind == "manimble.source" and path.is_relative_to(self.deck))
                 or (kind == "manimble.image" and path.is_relative_to(self.deck / '.manimble-assets'))
                 or (kind in ("manimble.preview", "manimble.thumb") and path.is_relative_to(self.cache))
@@ -381,13 +406,26 @@ class Adapter:
         source = self.reference(inside(self.deck, scene["source"]["file"]), "manimble.source")
         frames = [self.reference(inside(self.cache, stop["png"]), "manimble.preview")
                   for stop in scene["stops"]]
+        # The engine renders every stop as a background plus one image per
+        # object. Shipping both lets the editor move a layer without waiting
+        # for a server render; `png` stays as the exact composite for clients
+        # that only show a picture.
+        stops = []
+        for index, stop in enumerate(scene["stops"]):
+            layers = {"bg": self.reference(inside(self.cache, stop["bg"]), "manimble.preview")
+                      if stop.get("bg") else frames[index],
+                      "sprites": [{"oid": str(sprite["oid"]), "x": sprite["x"], "y": sprite["y"],
+                                   "w": sprite["w"], "h": sprite["h"],
+                                   "image": self.reference(inside(self.cache, sprite["file"]), "manimble.preview")}
+                                  for sprite in stop.get("sprites") or []]}
+            stops.append({"visible": stop["visible"], **layers})
         objects = {oid: {key: info[key] for key in
                           ("kind", "value", "fontSize", "font", "weight", "slant", "color", "rotation", "dims", "group",
                           "format", "loc", "textOk", "shape", "follows") if key in info}
                    for oid, info in scene["objects"].items()}
         return success({"scene": name, "size": scene["size"], "frame": scene["frame"],
                         "builds": len(scene["stops"]),
-                        "stops": [{"visible": stop["visible"]} for stop in scene["stops"]],
+                        "stops": stops,
                         "objects": objects, "source": source, "text": scene["source"]["text"],
                         "frames": frames, "revision": self.deck_revision()}, [source, *frames])
 

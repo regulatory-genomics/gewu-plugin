@@ -15,7 +15,7 @@ export function register({test, expect, startFixture}) {
       page.once('dialog', d => d.accept('deck'));
       await page.locator('.plugin-row').filter({hasText:'Manimble'}).getByRole('button',{name:'Open…',exact:true}).click();
       const editor = page.frameLocator('iframe[title="Slide editor"]');
-      await expect(editor.locator('#canvas img')).toBeVisible({timeout:120000});
+      await expect(editor.locator('#canvas img.frame')).toBeVisible({timeout:120000});
       await page.context().grantPermissions(['clipboard-read','clipboard-write']);
       const bytes = await page.evaluate(async () => {
         const image = document.createElement('canvas'); image.width=800; image.height=800;
@@ -44,7 +44,10 @@ export function register({test, expect, startFixture}) {
       await editor.getByRole('button',{name:'Undo',exact:true}).click();
       await expect.poll(source,{timeout:60000}).not.toContain('ImageMobject');
       await editor.getByRole('button',{name:'Redo',exact:true}).click();
-      await expect(image).toBeVisible({timeout:60000});
+      // The canvas keeps its previous frame until the new render lands, so the
+      // saved source, not a visible hit box, is what proves the redo stuck.
+      await expect.poll(source,{timeout:60000}).toContain('ImageMobject');
+      await expect(editor.locator('#status')).toHaveText('Saved Intro',{timeout:120000});
       await page.getByRole('button',{name:'Reload view',exact:true}).click();
       await expect(image).toBeVisible({timeout:120000});
       await editor.locator('.insert-menu > summary').click();
@@ -75,6 +78,27 @@ export function register({test, expect, startFixture}) {
       expect(await source()).toBe(before);
     } finally { await fixture.close(); }
   });
+  test('a slide edited outside the editor appears without a reload', async ({page}) => {
+    test.setTimeout(240000);
+    const fixture = await startFixture({settings:{python:process.env.MANIMBLE_ENGINE_PYTHON, engineRoot:process.env.MANIMBLE_ENGINE_ROOT}});
+    try {
+      await cp(new URL('../fixtures/deck/', import.meta.url), join(fixture.root, 'deck'), {recursive:true});
+      await page.goto(fixture.url);
+      await expect(page.getByRole('textbox',{name:'Message'})).toBeEnabled();
+      await page.getByRole('button',{name:'Show files',exact:true}).click();
+      await page.getByRole('tab',{name:'PREVIEW'}).click();
+      page.once('dialog', dialog => dialog.accept('deck'));
+      await page.locator('.plugin-row').filter({hasText:'Manimble'}).getByRole('button', {name:'Open…', exact:true}).click();
+      const editor = page.frameLocator('iframe[title="Slide editor"]');
+      const label = editor.locator('.hit[aria-label^="text"]');
+      await expect(label).toHaveAttribute('aria-label', /GeWu slide fixture/, {timeout:120000});
+      // An agent, or the reader in an editor next door, writes the slide file.
+      const file = join(fixture.root, 'deck/slides.py');
+      await writeFile(file, (await readFile(file,'utf8')).replace('GeWu slide fixture','Changed from outside'));
+      // No Reload view: the plugin watches the deck and pushes the change.
+      await expect(label).toHaveAttribute('aria-label', /Changed from outside/, {timeout:120000});
+    } finally { await fixture.close(); }
+  });
   test('floating assistant preserves slide selection, image editing and export', async ({page}) => {
     test.setTimeout(300000);
     const fixture = await startFixture({settings:{python:process.env.MANIMBLE_ENGINE_PYTHON,engineRoot:process.env.MANIMBLE_ENGINE_ROOT}});
@@ -88,7 +112,7 @@ export function register({test, expect, startFixture}) {
       page.once('dialog',dialog=>dialog.accept('deck'));
       await page.locator('.plugin-row').filter({hasText:'Manimble'}).getByRole('button',{name:'Open…',exact:true}).click();
       const editor = page.frameLocator('iframe[title="Slide editor"]');
-      await expect(editor.locator('#canvas img')).toBeVisible({timeout:120000});
+      await expect(editor.locator('#canvas img.frame')).toBeVisible({timeout:120000});
       await editor.locator('body').evaluate(body=>{body.dataset.live='same-document';});
       const screenshot = async name => { if(process.env.GEWU_UI_EVIDENCE) await page.screenshot({path:join(process.env.GEWU_UI_EVIDENCE,name+'.png')}); };
       await screenshot('assistant-normal');
@@ -174,7 +198,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
       page.once('dialog', d => d.accept('deck'));
       await page.locator('.plugin-row').filter({hasText:'Manimble'}).getByRole('button',{name:'Open…',exact:true}).click();
       const editor = page.frameLocator('iframe[title="Slide editor"]');
-      await expect(editor.locator('#canvas img')).toBeVisible({timeout:120000});
+      await expect(editor.locator('#canvas img.frame')).toBeVisible({timeout:120000});
       await expect(editor.locator('#inspector')).toBeHidden();
       if (process.env.GEWU_UI_EVIDENCE) await page.screenshot({path:join(process.env.GEWU_UI_EVIDENCE,'normal.png')});
       await page.getByRole('button',{name:'Expand editor',exact:true}).click();
@@ -208,7 +232,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
       }))).toBe(true);
       await page.getByRole('button',{name:'Reload view',exact:true}).click();
       await expect(editor.locator('.slide-sidebar')).toHaveClass(/collapsed/);
-      await expect(editor.locator('#canvas img')).toBeVisible({timeout:120000});
+      await expect(editor.locator('#canvas img.frame')).toBeVisible({timeout:120000});
       await expect(editor.getByRole('button',{name:'Properties',exact:true})).toHaveAttribute('aria-expanded','true');
       await expect.poll(() => editor.locator('#canvas').evaluate(c => c.clientWidth - c.querySelector('img').naturalWidth)).toBe(0);
     } finally { await fixture.close(); }
@@ -232,7 +256,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
       const slides = editor.getByRole('navigation', {name:'Slides'}).getByRole('button');
       const source = () => readFile(join(fixture.root, 'deck/slides.py'), 'utf8');
       await expect(slides).toHaveCount(1, {timeout:120000});
-      await expect(editor.locator('#canvas img')).toHaveAttribute('src', /plugin-data/);
+      await expect(editor.locator('#canvas img.frame')).toHaveAttribute('src', /plugin-data/);
       await expect(editor.locator('#status')).toContainText('Intro · 1 build', {timeout:120000});
 
       // Two objects on the slide, the text on top of the circle: marquee-select
@@ -261,12 +285,21 @@ with zipfile.ZipFile(sys.argv[1]) as z:
       // Dragging moves it; alt keeps snapping out of the way.
       const before = await source();
       const box = await label.boundingBox();
+      const oid = await label.getAttribute('data-oid');
+      const pixels = editor.locator(`#layers .sprite[data-oid="${oid}"]`);
+      const originLeft = await pixels.evaluate(node => node.style.left);
       await page.keyboard.down('Alt');
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
       await page.mouse.down();
       await page.mouse.move(box.x + box.width / 2 + 90, box.y + box.height / 2 + 40, {steps: 12});
+      // The object's own pixels follow the pointer, before any server reply.
+      await expect.poll(() => pixels.evaluate(node => node.style.transform)).toMatch(/translate/);
       await page.mouse.up();
       await page.keyboard.up('Alt');
+      // After the drop the layer stays where it was put: the optimistic record
+      // carries the new geometry, so the old render cannot snap it back.
+      await expect.poll(() => pixels.evaluate(node => node.style.left)).not.toBe(originLeft);
+      await expect.poll(() => pixels.evaluate(node => node.style.transform)).toBe('none');
       await expect.poll(source, {timeout:60000}).not.toBe(before);
       // The move must survive its verification render, not be rolled back.
       await expect(editor.locator('#status')).toHaveText('Saved Intro', {timeout:120000});

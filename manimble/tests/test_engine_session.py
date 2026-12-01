@@ -104,6 +104,16 @@ class RealEngine(unittest.TestCase):
         asset = uploaded['data']['assetId']
         scene = self.call(instance, 'scene', {'scene':'Intro'})['data']
         w,h = scene['size']
+        # The editor composites the slide from a background plus one image per
+        # object, so a drag can show real pixels without a server render.
+        # Both come back as ordinary preview resources.
+        stop = scene['stops'][0]
+        self.assertEqual(stop['bg']['type'], 'manimble.preview')
+        self.assertTrue(stop['sprites'])
+        for sprite in stop['sprites']:
+            self.assertEqual(sprite['image']['type'], 'manimble.preview')
+            self.assertTrue(Path(instance.resolve(sprite['image'])['path']).is_file())
+            self.assertIn(str(sprite['oid']), scene['objects'])
         result = self.call(instance, 'insert', dict(scene='Intro',kind='image',assetId=asset,stop=0,
                           sx=w/2-120,sy=h/2-60,ex=w/2+120,ey=h/2+60,expected=scene['revision']))
         self.assertIn('file', result['data'])
