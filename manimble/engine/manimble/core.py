@@ -346,7 +346,7 @@ class Manimble:
 
     def _scene_key(self, s: dict) -> str:
         """Hash of everything that can change how this scene renders."""
-        h = hashlib.sha1(b"manimble-engine-6")
+        h = hashlib.sha1(b"manimble-engine-7")
         scene_names = {x["name"] for x in self.all_scenes}
         scene_files = {x["file"] for x in self.all_scenes}
         for rel in self.project.py_files():
@@ -974,6 +974,7 @@ class Manimble:
                 "lines": st.get("lines", {}),
                 "cells": st.get("cells", {}),
                 "glyphs": st.get("glyphs", {}),
+                "texts": st.get("texts", {}),
                 "xforms": st.get("xforms", {}),
             } for st in data["stops"]],
             "objects": objects,
@@ -3858,7 +3859,7 @@ class Manimble:
                     r = ex.pptx_to_keynote(tmp, req["path"])
             self.check_cancel()
             emit({"event": "export", "phase": "done" if r.get("ok") else "error", "path": req["path"], "error": r.get("error"),
-                  "pdfError": r.get("pdfError")})
+                  "fonts": r.get("fonts"), "pdfError": r.get("pdfError")})
         except Cancelled:
             emit({"event": "export", "phase": "cancelled"})
         except Exception as exc:                          # noqa: BLE001

@@ -63,6 +63,7 @@ from manim.utils.family import extract_mobject_family_members  # noqa: E402
 from manim.utils.iterables import list_update  # noqa: E402
 from manim.mobject.mobject import _AnimationBuilder  # noqa: E402
 
+from manimble import text_layout  # noqa: E402 - the worker runs as a script, not a package module
 
 # ------------------------------------------------------------- shared SVG pool
 # Every worker process has its own manim media dir: LaTeX's cleanup step deletes all non-SVG files in the tex
@@ -433,6 +434,10 @@ def _track(kind, cls, value_of, only=None):
             self._sl_born = next(SEQ)
             fs = text_attr(self, "font_size") if kind in ("text", "tex") else None
             self._sl_font0 = float(fs) if fs is not None else None
+            if kind == "text":
+                # the glyphs as the constructor left them: a build is measured against these
+                self._sl_ref = text_layout.reference_points(self)
+                self._sl_ref_len = len(self.get_all_points())
             TRACKED.append(self)
         except Exception:
             traceback.print_exc()
@@ -797,8 +802,9 @@ class Slide(Scene):
         cam.reset()
         cam.capture_mobjects([m for m in members if id(m) not in taken], include_submobjects=False)
         Image.fromarray(np.array(cam.pixel_array)[..., :3].astype("uint8")).save(os.path.join(out, f"bg{n}.png"))
+        texts = text_layout.at_stop(TRACKED, top, (fw, fh), (pw, ph), _text_style)
         _STATE["stops"].append({"png": f"stop{n}.png", "bg": f"bg{n}.png", "visible": vis, "sprites": sprites, "lines": lines,
-                                "cells": cells, "glyphs": glyphs,
+                                "cells": cells, "glyphs": glyphs, "texts": texts,
                                 "site": site, "anim": self._sl_anim})
         self._sl_anim = None
         _sl_progress()
@@ -1016,6 +1022,13 @@ def char_styles(m):
             k = e
         return out
     return {"italic": runs(italic), "bold": runs(bold), "colors": runs(colors, True)}
+
+
+def _text_style(m):
+    """What one text shows at this build: its value and the styles of its characters."""
+    font = text_attr(m, "font") if m._sl_kind == "text" else None
+    return {"value": m._sl_value, "font": font, "weight": text_attr(m, "weight"),
+            "slant": text_attr(m, "slant"), "color": hexcolor(m), **char_styles(m)}
 
 
 def dims_px(m):
