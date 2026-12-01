@@ -1,7 +1,7 @@
 {
   "apiVersion": "gewu.plugin/v1",
   "id": "manimble",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "title": "Manimble",
   "scope": "resource",
   "backend": {
