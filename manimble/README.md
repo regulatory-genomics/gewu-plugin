@@ -8,6 +8,23 @@ and shift-click multi-select, group/stacking order, an inspector for text,
 colour, alignment, spacing and rotation, build switching, undo/redo and PPTX
 export.
 
+## Canvas controls
+
+**Slides** collapses the thumbnail list to page numbers; **Properties** opens an
+in-layout inspector that never covers the slide. Drag either panel edge, or
+focus the divider and use the arrow keys. Narrow views collapse panels before
+squeezing the canvas. **Fit page** follows the available space; **100%** uses
+the rendered frame's native pixels and allows scrolling. Panel and zoom
+preferences are restored with the view.
+
+Focus the canvas and press **Ctrl/Cmd+V** to insert clipboard PNG/JPEG images,
+or use **Insert → Image…**. Images are limited to 20 MiB and 40 megapixels,
+uploaded in bounded chunks and stored under the deck's `.manimble-assets/`.
+Keep this directory with the deck. Each image insertion is one undo step;
+undo retains its resource so redo, reopening and PPTX export keep working.
+Unused image resources are not automatically deleted. Text editors keep normal
+paste behavior; the GeWu conversation keeps its attachment paste behavior.
+
 The desktop front end is ~6k lines of macOS AppKit, so its UI cannot be reused in
 a browser; what is reused is everything below it. The engine already owns the
 deck, the source rewriting and the history, and `apps/windows/README.md` states
@@ -20,10 +37,13 @@ the PowerPoint export all describe the same deck. Tool surface: `state`, `scene`
 `slide`, `insert`, `edit`, `undo`, `redo`, plus `describe`, `render`,
 `edit_source` and `export`.
 
-Stage and install a copy with the host's matching Python SDK:
+From this directory, build a local package with the host's matching Python SDK
+(use a fresh output directory):
 
 ```sh
-python3 plugins/gewu/package.py --sdk-root "$GEWU/sdk/python" --out /path/to/staging/manimble
+python3 "$GEWU/scripts/plugin-release.py" --descriptor release.json --source-root . \
+  --sdk-root "$GEWU/sdk/python" --add-dir "engine=$PWD/engine" --out /path/to/build
+unzip /path/to/build/manimble-0.2.4.package.zip -d /path/to/staging/manimble
 gewu plugin install /path/to/staging/manimble
 gewu plugin check manimble --probe --workspace /path/to/workspace --settings /path/to/settings.json \
   --resource workspace:///deck --resource-type manimble.deck
@@ -38,7 +58,11 @@ Ordinary text can be editable in PowerPoint; many shapes and effects are rendere
 as images. TeX slides need the engine's TeX dependencies.
 
 For a real engine test set `MANIMBLE_ENGINE_PYTHON`, `MANIMBLE_REQUIRE_REAL=1` and
-`PYTHONPATH="$GEWU/sdk/python"`, then run `python3 -m unittest discover -s plugins/gewu/tests`.
+`PYTHONPATH="$GEWU/sdk/python"`, then run `python3 -m unittest discover -s tests`.
+Browser tests use the GeWu Playwright harness: set `GEWU_APP_PLUGIN` to the
+unpacked package (including its SDK), `GEWU_APP_SPEC` to `tests/gui.spec.mjs`,
+and `MANIMBLE_ENGINE_ROOT` to this directory's `engine`, then run
+`application-plugin.spec.mjs` from the host browser test directory.
 
 ### Marketplace installation and repair
 

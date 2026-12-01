@@ -1,4 +1,6 @@
+import base64
 import importlib.util
+import io
 import shutil
 from pathlib import Path
 import os
@@ -11,7 +13,7 @@ import zipfile
 
 
 PLUGIN = Path(__file__).resolve().parents[1]
-TOOLS = {"describe", "source", "state", "scene", "render", "edit_source", "slide", "insert", "edit", "undo", "redo", "export"}
+TOOLS = {"describe", "source", "state", "scene", "render", "edit_source", "slide", "insert", "edit", "undo", "redo", "export", "image_upload"}
 
 
 def load_adapter():
@@ -33,7 +35,7 @@ class RealEngine(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.workspace = Path(temp.name)
         self.params = {"workspaceRoot": str(self.workspace), "settings": {
-            "python": python, "engineRoot": str(PLUGIN.parents[1] / "engine"),
+            "python": python, "engineRoot": os.environ.get('MANIMBLE_ENGINE_ROOT', str(PLUGIN / 'engine')),
         }}
 
     def open(self, name, fixture="deck"):
@@ -91,6 +93,58 @@ class RealEngine(unittest.TestCase):
             {"callId": "stale"}, ctrl)
         self.assertFalse(stale["ok"])
         self.assertIn("read class Intro again", stale["error"]["message"])
+
+    def test_image_asset_survives_undo_reopen_and_pptx_export(self):
+        from PIL import Image
+        instance, params = self.open('image')
+        blob = io.BytesIO()
+        Image.new('RGB', (120,60), '#fe179b').save(blob, format='PNG')
+        uploaded = self.call(instance, 'image_upload', dict(offset=0,totalBytes=len(blob.getvalue()),mimeType='image/png',
+                             contentBase64=base64.b64encode(blob.getvalue()).decode()))
+        asset = uploaded['data']['assetId']
+        scene = self.call(instance, 'scene', {'scene':'Intro'})['data']
+        w,h = scene['size']
+        result = self.call(instance, 'insert', dict(scene='Intro',kind='image',assetId=asset,stop=0,
+                          sx=w/2-120,sy=h/2-60,ex=w/2+120,ey=h/2+60,expected=scene['revision']))
+        self.assertIn('file', result['data'])
+        script = self.workspace/'image/slides.py'
+        self.assertIn('.manimble-assets/', script.read_text())
+        image = self.call(instance, 'scene', {'scene':'Intro'})['data']
+        oid = next(oid for oid,obj in image['objects'].items() if obj['kind']=='image')
+        self.call(instance, 'edit', dict(scene='Intro',op='move',oid=oid,dx=25,dy=10))
+        self.call(instance, 'edit', dict(scene='Intro',op='resize',oid=oid,ratio=1.2))
+        resized = self.call(instance, 'scene', {'scene':'Intro'})['data']
+        before_box = next(box for box in image['stops'][0]['visible'] if str(box[0])==oid)
+        after_box = next(box for box in resized['stops'][0]['visible'] if str(box[0])==oid)
+        self.assertGreater(after_box[3]-after_box[1], (before_box[3]-before_box[1])*1.15)
+        self.call(instance, 'undo', {})
+        self.call(instance, 'undo', {})
+        self.call(instance, 'undo', {})
+        self.assertNotIn('ImageMobject', script.read_text())
+        self.assertTrue((self.workspace/'image/.manimble-assets'/asset).is_file())
+        self.call(instance, 'redo', {})
+        instance.deactivate({})
+        instance.activate(params)
+        scene = self.call(instance, 'scene', {'scene':'Intro'})['data']
+        self.assertTrue(any(obj['kind']=='image' for obj in scene['objects'].values()))
+        output = self.call(instance, 'export', {'format':'pptx'})
+        if os.environ.get('GEWU_UI_EVIDENCE'):
+            shutil.copyfile(instance.resolve(output['resources'][0])['path'], Path(os.environ['GEWU_UI_EVIDENCE'])/'image-export.pptx')
+        with zipfile.ZipFile(instance.resolve(output['resources'][0])['path']) as pptx:
+            media = [name for name in pptx.namelist() if name.startswith('ppt/media/')]
+            self.assertTrue(media)
+            found = False
+            for name in media:
+                try:
+                    im = Image.open(io.BytesIO(pptx.read(name))).convert('RGB')
+                    matching = any(r>230 and g<50 and b>120 for r,g,b in im.get_flattened_data())
+                    found |= matching
+                    if matching and os.environ.get('GEWU_UI_EVIDENCE'):
+                        im.save(Path(os.environ['GEWU_UI_EVIDENCE'])/'image-export-media.png')
+                except OSError:
+                    continue
+            self.assertTrue(found, 'Export media must contain the uploaded magenta image')
+            self.assertIn(b'<p:pic>', pptx.read('ppt/slides/slide1.xml'))
 
     def test_moving_an_object_keeps_a_deck_with_explicit_imports_renderable(self):
         # This deck imports RoundedRectangle and Text, not RIGHT/DOWN: a move

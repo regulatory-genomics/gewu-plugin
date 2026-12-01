@@ -398,8 +398,39 @@
     }
   },
   {
+    "name": "image_upload",
+    "description": "Upload one PNG/JPEG in sequential chunks (at most 256 KiB each, 20 MiB total). Finish before inserting its assetId. Restart at offset 0 after failure.",
+    "effect": "write",
+    "target": "backend",
+    "exposeToAgent": false,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["offset", "totalBytes", "mimeType", "contentBase64"],
+      "properties": {
+        "uploadId": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+        "offset": {"type": "integer", "minimum": 0, "maximum": 20971520},
+        "totalBytes": {"type": "integer", "minimum": 1, "maximum": 20971520},
+        "mimeType": {"enum": ["image/png", "image/jpeg"]},
+        "contentBase64": {"type": "string", "minLength": 4, "maxLength": 349528}
+      }
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": ["uploadId", "nextOffset", "complete"],
+      "properties": {
+        "uploadId": {"type": "string"},
+        "nextOffset": {"type": "integer"},
+        "complete": {"type": "boolean"},
+        "assetId": {"type": "string"},
+        "width": {"type": "integer"},
+        "height": {"type": "integer"}
+      }
+    }
+  },
+  {
     "name": "insert",
-    "description": "Insert text, a shape or a table into a slide at a build stop.",
+    "description": "Insert text, a shape, table or uploaded image into a slide at a build stop. Images require a completed deck-local assetId.",
     "effect": "write",
     "target": "backend",
     "exposeToAgent": true,
@@ -426,11 +457,15 @@
             "line",
             "arrow",
             "darrow",
-            "table"
+            "table",
+            "image"
           ]
         },
         "value": {
           "type": "string"
+        },
+        "assetId": {
+          "type": "string", "pattern": "^[0-9a-f]{64}\\.(png|jpg)$"
         },
         "tex": {
           "type": "string"
@@ -470,6 +505,9 @@
         },
         "hidden": {
           "type": "boolean"
+        },
+        "file": {
+          "type": "string"
         },
         "revision": {
           "type": "string"

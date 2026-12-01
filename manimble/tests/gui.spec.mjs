@@ -2,6 +2,133 @@ import {cp, readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 
 export function register({test, expect, startFixture}) {
+  test('pastes an image into the deck, not into chat or text', async ({page}) => {
+    test.setTimeout(240000);
+    const fixture = await startFixture({settings:{python:process.env.MANIMBLE_ENGINE_PYTHON, engineRoot:process.env.MANIMBLE_ENGINE_ROOT}});
+    try {
+      await cp(new URL('../fixtures/deck/', import.meta.url), join(fixture.root,'deck'), {recursive:true});
+      await page.goto(fixture.url);
+      await expect(page.getByRole('textbox',{name:'Message'})).toBeEnabled();
+      await page.getByRole('button',{name:'Show files',exact:true}).click();
+      await page.getByRole('tab',{name:'PREVIEW'}).click();
+      page.once('dialog', d => d.accept('deck'));
+      await page.locator('.plugin-row').filter({hasText:'Manimble'}).getByRole('button',{name:'Open…',exact:true}).click();
+      const editor = page.frameLocator('iframe[title="Slide editor"]');
+      await expect(editor.locator('#canvas img')).toBeVisible({timeout:120000});
+      await page.context().grantPermissions(['clipboard-read','clipboard-write']);
+      const bytes = await page.evaluate(async () => {
+        const image = document.createElement('canvas'); image.width=800; image.height=800;
+        const ctx = image.getContext('2d'), pixels = ctx.createImageData(800,800);
+        let seed=17431;
+        for(let i=0;i<pixels.data.length;i+=4) {
+          for(let c=0;c<3;c++) { seed=(Math.imul(seed,1664525)+1013904223)>>>0; pixels.data[i+c]=seed>>>24; }
+          pixels.data[i+3]=255;
+        }
+        ctx.putImageData(pixels,0,0);
+        const blob = await new Promise(resolve=>image.toBlob(resolve,'image/png'));
+        await navigator.clipboard.write([new ClipboardItem({'image/png':blob})]);
+        return blob.size;
+      });
+      await editor.locator('#canvas').evaluate(canvas => canvas.addEventListener('paste',event => {window.nativePaste=event.isTrusted;},{once:true}));
+      await editor.locator('#canvas').focus();
+      await page.keyboard.press('Control+V');
+      await expect.poll(() => editor.locator('#canvas').evaluate(() => window.nativePaste)).toBe(true);
+      expect(bytes).toBeGreaterThan(1024*1024);
+      const source = () => readFile(join(fixture.root,'deck/slides.py'),'utf8');
+      await expect.poll(source,{timeout:60000}).toContain('ImageMobject');
+      const image = editor.locator('.hit[aria-label^="image"]');
+      await expect(image).toHaveAttribute('aria-selected','true');
+      await expect(editor.locator('#status')).toHaveText('Saved Intro',{timeout:60000});
+      if (process.env.GEWU_UI_EVIDENCE) await page.screenshot({path:join(process.env.GEWU_UI_EVIDENCE,'image-inserted.png')});
+      await editor.getByRole('button',{name:'Undo',exact:true}).click();
+      await expect.poll(source,{timeout:60000}).not.toContain('ImageMobject');
+      await editor.getByRole('button',{name:'Redo',exact:true}).click();
+      await expect(image).toBeVisible({timeout:60000});
+      await page.getByRole('button',{name:'Reload view',exact:true}).click();
+      await expect(image).toBeVisible({timeout:120000});
+      await editor.locator('.insert-menu > summary').click();
+      const chooser = page.waitForEvent('filechooser');
+      await editor.getByRole('button',{name:'Image…',exact:true}).click();
+      const png = await page.evaluate(() => document.createElement('canvas').toDataURL('image/png').split(',')[1]);
+      await (await chooser).setFiles({name:'again.png',mimeType:'image/png',buffer:Buffer.from(png,'base64')});
+      await expect.poll(async()=>((await source()).match(/ImageMobject/g)??[]).length,{timeout:60000}).toBe(2);
+      await expect(editor.locator('#status')).toHaveText('Saved Intro',{timeout:60000});
+      const before = await source();
+      const text = editor.locator('.hit[aria-label^="text"]');
+      await text.dispatchEvent('dblclick');
+      await expect(editor.locator('#inline')).toBeFocused();
+      await editor.locator('#inline').evaluate(async input => {
+        const c=document.createElement('canvas'); c.width=4;c.height=4;
+        const blob=await new Promise(resolve=>c.toBlob(resolve,'image/png'));
+        const t=new DataTransfer(); t.items.add(new File([blob],'text-paste.png',{type:'image/png'}));
+        input.dispatchEvent(new ClipboardEvent('paste',{clipboardData:t,bubbles:true,cancelable:true}));
+      });
+      await editor.locator('#inline').press('Escape');
+      await page.getByRole('textbox',{name:'Message'}).evaluate(async input => {
+        const c=document.createElement('canvas');c.width=4;c.height=4;
+        const blob=await new Promise(resolve=>c.toBlob(resolve,'image/png'));
+        const t=new DataTransfer();t.items.add(new File([blob],'chat-paste.png',{type:'image/png'}));
+        input.dispatchEvent(new ClipboardEvent('paste',{clipboardData:t,bubbles:true,cancelable:true}));
+      });
+      await expect(page.locator('#attachments')).toBeVisible();
+      expect(await source()).toBe(before);
+    } finally { await fixture.close(); }
+  });
+  test('canvas fits the visible stage and side panels never cover it', async ({page}) => {
+    test.setTimeout(180000);
+    const fixture = await startFixture({settings:{python:process.env.MANIMBLE_ENGINE_PYTHON, engineRoot:process.env.MANIMBLE_ENGINE_ROOT}});
+    try {
+      await page.setViewportSize({width:1440,height:900});
+      await cp(new URL('../fixtures/deck/', import.meta.url), join(fixture.root, 'deck'), {recursive:true});
+      await page.goto(fixture.url);
+      await expect(page.getByRole('textbox',{name:'Message'})).toBeEnabled();
+      await page.getByRole('button',{name:'Show files',exact:true}).click();
+      await page.getByRole('tab',{name:'PREVIEW'}).click();
+      page.once('dialog', d => d.accept('deck'));
+      await page.locator('.plugin-row').filter({hasText:'Manimble'}).getByRole('button',{name:'Open…',exact:true}).click();
+      const editor = page.frameLocator('iframe[title="Slide editor"]');
+      await expect(editor.locator('#canvas img')).toBeVisible({timeout:120000});
+      await expect(editor.locator('#inspector')).toBeHidden();
+      if (process.env.GEWU_UI_EVIDENCE) await page.screenshot({path:join(process.env.GEWU_UI_EVIDENCE,'normal.png')});
+      await page.getByRole('button',{name:'Expand editor',exact:true}).click();
+      if (process.env.GEWU_UI_EVIDENCE) await page.screenshot({path:join(process.env.GEWU_UI_EVIDENCE,'focus-right.png')});
+      await page.getByLabel('Conversation position').selectOption('bottom');
+      if (process.env.GEWU_UI_EVIDENCE) await page.screenshot({path:join(process.env.GEWU_UI_EVIDENCE,'focus-bottom.png')});
+      await page.getByLabel('Conversation position').selectOption('hidden');
+      for (const width of [400,700,1000,1400]) {
+        await page.setViewportSize({width,height:900});
+        if (width >= 1000) {
+          const controls = await editor.locator('#export').evaluate(button => ({right:button.getBoundingClientRect().right,width:innerWidth}));
+          expect(controls.right).toBeLessThanOrEqual(controls.width);
+        }
+        await editor.getByRole('button',{name:'Fit page',exact:true}).click();
+        await expect.poll(() => editor.locator('#stage').evaluate(stage => {
+          const r = stage.getBoundingClientRect(), c = document.querySelector('#canvas').getBoundingClientRect();
+          const s = getComputedStyle(stage);
+          return c.x >= r.x + parseFloat(s.paddingLeft) - 2 && c.right <= r.right - parseFloat(s.paddingRight) + 2
+            && c.y >= r.y + parseFloat(s.paddingTop) - 2 && c.bottom <= r.bottom - parseFloat(s.paddingBottom) + 2;
+        })).toBe(true);
+      }
+      await editor.getByRole('button',{name:'Properties',exact:true}).click();
+      await expect(editor.locator('#inspector')).toBeVisible();
+      const inspector = await editor.locator('#inspector').boundingBox();
+      const canvas = await editor.locator('#canvas').boundingBox();
+      expect(canvas.x + canvas.width).toBeLessThanOrEqual(inspector.x + 2);
+      await editor.getByRole('button',{name:'100%',exact:true}).click();
+      await expect.poll(() => editor.locator('#canvas').evaluate(c => c.clientWidth - c.querySelector('img').naturalWidth)).toBe(0);
+      await editor.getByRole('separator',{name:'Resize slides'}).press('ArrowRight');
+      await editor.getByRole('button',{name:'Slides',exact:true}).click();
+      await expect(editor.locator('.slide-sidebar')).toHaveClass(/collapsed/);
+      await expect.poll(() => page.evaluate(() => Object.keys(localStorage).filter(key=>key.startsWith('gewu.viewstate.v2:')).some(key => {
+        const state=JSON.parse(localStorage.getItem(key));return state.slidesCollapsed===true && state.slidesWidth===180 && state.zoomMode==='actual';
+      }))).toBe(true);
+      await page.getByRole('button',{name:'Reload view',exact:true}).click();
+      await expect(editor.locator('.slide-sidebar')).toHaveClass(/collapsed/);
+      await expect(editor.locator('#canvas img')).toBeVisible({timeout:120000});
+      await expect(editor.getByRole('button',{name:'Properties',exact:true})).toHaveAttribute('aria-expanded','true');
+      await expect.poll(() => editor.locator('#canvas').evaluate(c => c.clientWidth - c.querySelector('img').naturalWidth)).toBe(0);
+    } finally { await fixture.close(); }
+  });
   test('edits a deck on the canvas and downloads PowerPoint', async ({page}) => {
     test.setTimeout(300000);
     const fixture = await startFixture({settings:{python:process.env.MANIMBLE_ENGINE_PYTHON, engineRoot:process.env.MANIMBLE_ENGINE_ROOT}});
@@ -14,7 +141,7 @@ export function register({test, expect, startFixture}) {
       if (await reveal.isVisible()) await reveal.click();
       await page.getByRole('tab', {name:'PREVIEW'}).click();
       page.once('dialog', dialog => dialog.accept('deck'));
-      await page.getByRole('button', {name:'Open…', exact:true}).click();
+      await page.locator('.plugin-row').filter({hasText:'Manimble'}).getByRole('button', {name:'Open…', exact:true}).click();
 
       // The application's own editor is the landing view, not a tool console.
       const editor = page.frameLocator('iframe[title="Slide editor"]');
@@ -25,6 +152,7 @@ export function register({test, expect, startFixture}) {
       await expect(editor.locator('#status')).toContainText('Intro · 1 build', {timeout:120000});
 
       // Two objects on the slide, the text on top of the circle: marquee-select
+      await editor.getByRole('button',{name:'Properties',exact:true}).click();
       // both (a click would only reach the topmost box) and group them.
       await expect(editor.locator('.hit')).toHaveCount(2);
       const canvas = await editor.locator('#canvas').boundingBox();

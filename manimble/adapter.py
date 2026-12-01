@@ -1,5 +1,6 @@
 """GeWu adapter for the existing Manimble JSON-lines engine."""
 
+import base64
 import fcntl
 import hashlib
 import itertools
@@ -7,7 +8,11 @@ import json
 import os
 from pathlib import Path
 import queue
+import re
+import secrets
+import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from urllib.parse import quote, unquote
@@ -17,6 +22,7 @@ from gewu_plugin import ProtocolError, serve
 
 
 MIME = {"manimble.source": "text/x-python", "manimble.preview": "image/png",
+        "manimble.image": "image/png",
         "manimble.thumb": "image/jpeg",
         "manimble.pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation"}
 
@@ -181,6 +187,7 @@ class Adapter:
         self.engine = None
         self.deck_lock = None
         self.foreground = threading.Lock()
+        self.upload = None
 
     def activate(self, params):
         self.workspace = Path(params["workspaceRoot"]).resolve(strict=True)
@@ -224,6 +231,7 @@ class Adapter:
             raise ProtocolError("PYTHON_UNAVAILABLE", "Manimble Python probe did not complete") from error
         if probe.returncode:
             raise ProtocolError("MANIM_UNAVAILABLE", "Manimble Python must import manim, manim_slides, PIL and pptx")
+        self.python = python
         key = hashlib.sha256(os.fsencode(self.deck)).hexdigest()
         self.cache = inside(self.workspace, f".gewu/manimble/{key}")
         self.cache.mkdir(parents=True, exist_ok=True)
@@ -242,6 +250,7 @@ class Adapter:
         return {"tools": json.loads(Path(__file__).with_name("tools.schema.json").read_text()), "serviceEndpoints": []}
 
     def deactivate(self, _params):
+        self.clear_upload()
         if self.engine:
             self.engine.close()
             self.engine = None
@@ -252,13 +261,15 @@ class Adapter:
     def reference(self, path, kind):
         if not path.is_file() or not path.is_relative_to(self.workspace):
             raise ProtocolError("FILE_UNAVAILABLE", "Manimble did not produce an accessible file")
+        mime = "image/jpeg" if kind == "manimble.image" and path.suffix == ".jpg" else MIME[kind]
         return {"uri": "workspace:///" + quote(path.relative_to(self.workspace).as_posix()),
-                "type": kind, "mimeType": MIME[kind], "revision": revision(path)}
+                "type": kind, "mimeType": mime, "revision": revision(path)}
 
     def resolve(self, ref):
         path = from_uri(self.workspace, ref["uri"])
         kind = ref["type"]
         if not ((kind == "manimble.source" and path.is_relative_to(self.deck))
+                or (kind == "manimble.image" and path.is_relative_to(self.deck / '.manimble-assets'))
                 or (kind in ("manimble.preview", "manimble.thumb") and path.is_relative_to(self.cache))
                 or (kind == "manimble.pptx" and path.is_relative_to(inside(self.workspace, ".gewu/outputs")))):
             raise ProtocolError("INVALID_RESOURCE", "This file is not a resource of the deck")
@@ -300,6 +311,11 @@ class Adapter:
         expected = args.pop("expected", None)
         if expected is not None and expected != self.deck_revision():
             raise ProtocolError("STALE_REVISION", "The deck changed since it was read; reload before writing")
+        if tool == 'insert' and args.get('kind') == 'image':
+            asset = self.image_asset(args.pop('assetId', ''))
+            scene = self.engine.request('source', scene=args['scene'], timeout=30)
+            source = inside(self.deck, scene['file'])
+            args['file'] = os.path.relpath(asset, source.parent)
         before = self.source_revisions()
         answer = self.engine.request(tool, control=control, **args)
         changes, resources = self.deck_changes(before)
@@ -315,6 +331,9 @@ class Adapter:
 
     def call(self, tool, args, context, control):
         try:
+            if tool == 'image_upload' and control.cancelled.is_set():
+                self.clear_upload()
+                return failure(ProtocolError('CANCELLED', 'Image upload cancelled; paste again to retry'))
             if tool == "describe":
                 state = self.engine.request("state", timeout=30)
                 scenes = [{"name": scene["name"], "status": scene["status"],
@@ -373,6 +392,8 @@ class Adapter:
                         "frames": frames, "revision": self.deck_revision()}, [source, *frames])
 
     def foreground_call(self, tool, args, context, control):
+        if tool == 'image_upload':
+            return self.image_upload(args, control)
         if tool == "state":
             return self.state()
         if tool == "scene":
@@ -426,6 +447,105 @@ class Adapter:
                     raise ProtocolError("EXPORT_FAILED", "Manimble did not write a readable presentation")
             return success({"format": "pptx"}, [self.reference(path.resolve(), "manimble.pptx")])
         raise ProtocolError("INVALID_CALL", "Unsupported Manimble tool")
+
+    def clear_upload(self):
+        if self.upload:
+            self.upload['path'].unlink(missing_ok=True)
+            self.upload = None
+
+    def image_asset(self, asset_id):
+        if not isinstance(asset_id, str) or not re.fullmatch(r'[0-9a-f]{64}\.(png|jpg)', asset_id):
+            raise ProtocolError('INVALID_IMAGE', 'Unknown image asset; upload the image again')
+        folder = self.deck / '.manimble-assets'
+        path = folder / asset_id
+        if folder.is_symlink() or path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(self.deck):
+            raise ProtocolError('INVALID_IMAGE', 'Image asset is unavailable; upload the image again')
+        if revision(path) != asset_id.split('.')[0]:
+            raise ProtocolError('INVALID_IMAGE', 'Image asset changed; upload the image again')
+        return path
+
+    def image_upload(self, args, control):
+        total, offset = args.get('totalBytes'), args.get('offset')
+        mime, encoded = args.get('mimeType'), args.get('contentBase64')
+        if type(total) is not int or not 0 < total <= 20 * 1024 * 1024:
+            raise ProtocolError('IMAGE_TOO_LARGE', 'Images must be at most 20 MiB; choose a smaller image')
+        if mime not in ('image/png', 'image/jpeg') or not isinstance(encoded, str):
+            raise ProtocolError('INVALID_IMAGE', 'Choose a PNG or JPEG image')
+        if len(encoded) > 349528:
+            raise ProtocolError('IMAGE_TOO_LARGE', 'Upload chunks must be at most 256 KiB; paste again')
+        try:
+            blob = base64.b64decode(encoded, validate=True)
+        except ValueError as error:
+            raise ProtocolError('INVALID_IMAGE', 'Invalid image bytes; paste again') from error
+        if not blob or len(blob) > 256 * 1024:
+            raise ProtocolError('IMAGE_TOO_LARGE', 'Upload chunks must contain 1–256 KiB; paste again')
+        if type(offset) is not int or offset < 0 or offset + len(blob) > total:
+            raise ProtocolError('UPLOAD_OFFSET', 'Invalid upload window; paste again')
+        now = time.monotonic()
+        if self.upload and now - self.upload['updated'] > 600:
+            self.clear_upload()
+        if not args.get('uploadId'):
+            if offset != 0:
+                raise ProtocolError('UPLOAD_OFFSET', 'New image uploads must start at offset 0')
+            self.clear_upload()
+            handle, path = tempfile.mkstemp(prefix='image-upload-', dir=self.cache)
+            os.close(handle)
+            self.upload = dict(id=secrets.token_hex(16), path=Path(path), offset=0, total=total, mime=mime, updated=now)
+        upload = self.upload
+        if not upload or args.get('uploadId', upload['id']) != upload['id']:
+            raise ProtocolError('UPLOAD_EXPIRED', 'Image upload expired; paste the image again')
+        if offset != upload['offset'] or total != upload['total'] or mime != upload['mime']:
+            raise ProtocolError('UPLOAD_OFFSET', f"Expected offset {upload['offset']}; paste again to restart")
+        with upload['path'].open('ab') as stream:
+            stream.write(blob)
+        upload['offset'] += len(blob)
+        upload['updated'] = now
+        data = dict(uploadId=upload['id'], nextOffset=upload['offset'], complete=upload['offset'] == total)
+        if not data['complete']:
+            return success(data)
+        try:
+            check = subprocess.run([str(self.python), '-c',
+                'import json,sys,warnings; from PIL import Image; '
+                'warnings.simplefilter("error", Image.DecompressionBombWarning); '
+                'im=Image.open(sys.argv[1]); w,h=im.size; '
+                'assert w*h<=40000000, "Image exceeds 40 megapixels"; '
+                'assert im.format in ("PNG","JPEG"), "Expected PNG/JPEG"; '
+                'fmt=im.format; im.verify(); im=Image.open(sys.argv[1]); im.load(); '
+                'print(json.dumps(dict(width=w,height=h,mime="image/png" if fmt=="PNG" else "image/jpeg")))',
+                str(upload['path'])], capture_output=True, text=True, timeout=30, check=False)
+            if check.returncode:
+                raise ProtocolError('INVALID_IMAGE', 'Image is damaged or exceeds 40 megapixels; choose a valid PNG/JPEG')
+            info = json.loads(check.stdout)
+            if info['mime'] != mime:
+                raise ProtocolError('INVALID_IMAGE', 'Image format does not match its MIME type; choose a PNG/JPEG')
+            if control.cancelled.is_set():
+                raise ProtocolError('CANCELLED', 'Image upload cancelled; paste again to retry')
+            folder = self.deck / '.manimble-assets'
+            if folder.is_symlink() or not folder.resolve().is_relative_to(self.deck):
+                raise ProtocolError('INVALID_PATH', 'Image assets must remain inside the deck')
+            folder.mkdir(exist_ok=True)
+            asset_id = revision(upload['path']) + ('.png' if mime == 'image/png' else '.jpg')
+            asset = folder / asset_id
+            created = False
+            handle, stage = tempfile.mkstemp(prefix='.image-', dir=folder)
+            try:
+                with os.fdopen(handle, 'wb') as dest, upload['path'].open('rb') as src:
+                    shutil.copyfileobj(src, dest)
+                try:
+                    os.link(stage, asset)
+                    created = True
+                except FileExistsError:
+                    self.image_asset(asset_id)
+            finally:
+                Path(stage).unlink(missing_ok=True)
+            # shortcut: retain unreferenced assets for redo, add GC only with history-aware reachability.
+            ref = self.reference(asset, 'manimble.image')
+            changes = [{'uri':ref['uri'], 'beforeRevision':None, 'afterRevision':ref['revision']}] if created else []
+            return success({**data, 'assetId':asset_id, 'width':info['width'], 'height':info['height']}, [ref], changes=changes)
+        except subprocess.TimeoutExpired as error:
+            raise ProtocolError('INVALID_IMAGE', 'Image validation timed out; choose a smaller image') from error
+        finally:
+            self.clear_upload()
 
 
 if __name__ == "__main__":

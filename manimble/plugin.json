@@ -53,6 +53,21 @@
           },
           "zoom": {
             "type": "number"
+          },
+          "zoomMode": {
+            "enum": ["fit", "actual", "relative"]
+          },
+          "slidesWidth": {
+            "type": "number", "minimum": 120, "maximum": 260
+          },
+          "slidesCollapsed": {
+            "type": "boolean"
+          },
+          "inspectorWidth": {
+            "type": "number", "minimum": 200, "maximum": 320
+          },
+          "inspectorOpen": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false

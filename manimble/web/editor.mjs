@@ -15,6 +15,9 @@ let build = 0;
 let data = null;
 let saved = {};
 let zoom = 1;
+let zoomMode = 'fit';
+let slidesWidth = 160, slidesCollapsed = false, inspectorWidth = 240, inspectorOpen = false;
+const bounded = (value, fallback, min, max) => Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : fallback;
 let queue = Promise.resolve();
 let scale = 1;               // canvas pixels per frame pixel
 let sel = [];                // primary object first
@@ -33,7 +36,13 @@ window.addEventListener('message', ({source, data: message, ports}) => {
   const epoch = message.context.viewEpoch;
   saved = message.context.state ?? {};
   build = Number.isInteger(saved.build) ? saved.build : 0;
-  zoom = typeof saved.zoom === 'number' ? saved.zoom : 1;
+  zoom = bounded(saved.zoom, 1, .3, 2);
+  zoomMode = ['fit','actual','relative'].includes(saved.zoomMode) ? saved.zoomMode : zoom === 1 ? 'fit' : 'relative';
+  slidesWidth = bounded(saved.slidesWidth, 160, 120, 260);
+  inspectorWidth = bounded(saved.inspectorWidth, 240, 200, 320);
+  slidesCollapsed = saved.slidesCollapsed === true;
+  inspectorOpen = saved.inspectorOpen === true;
+  applyLayout();
   el('zoom').value = String(zoom);
   const pending = new Map();
   let id = 0;
@@ -78,7 +87,8 @@ function report() {
 }
 
 function saveState() {
-  const state = {zoom, selection: sel.map(String)};
+  if (!rpc) return;
+  const state = {zoom, zoomMode, slidesWidth, slidesCollapsed, inspectorWidth, inspectorOpen, selection: sel.map(String)};
   if (current) state.scene = current;
   if (build) state.build = build;
   rpc('saveState', {state}).catch(() => {});
@@ -205,11 +215,14 @@ async function draw() {
   const stage = el('stage');
   // The dock can be hidden or mid-layout when a view boots: a zero size would
   // leave an unusable canvas, so fall back to the frame's own pixels.
-  const room = {width: stage.clientWidth - 20, height: stage.clientHeight - 20};
+  const padding = getComputedStyle(stage);
+  const room = {width: stage.clientWidth - parseFloat(padding.paddingLeft) - parseFloat(padding.paddingRight) - 2,
+    height: stage.clientHeight - parseFloat(padding.paddingTop) - parseFloat(padding.paddingBottom) - 2};
   if (room.width < 40 || room.height < 30) { requestDraw(); return; }
-  scale = Math.min(room.width / width, room.height / height) * zoom;
-  canvas.style.width = `${Math.round(width * scale)}px`;
-  canvas.style.height = `${Math.round(height * scale)}px`;
+  scale = zoomMode === 'actual' ? 1 : Math.min(room.width / width, room.height / height) * (zoomMode === 'fit' ? 1 : zoom);
+  canvas.style.width = `${Math.floor(width * scale) + 2}px`;
+  canvas.style.height = `${Math.floor(height * scale) + 2}px`;
+  stage.classList.toggle('canvas-overflow', width * scale > room.width || height * scale > room.height);
   canvas.replaceChildren();
 
   const image = document.createElement('img');
@@ -483,18 +496,58 @@ function deleteEdits() {
 }
 
 function run(tool, args = {}) {
+  queue = queue.then(() => writeAndRefresh(tool,args), () => writeAndRefresh(tool,args)).catch((error) => setStatus(error.message, true));
+  return queue;
+}
+
+async function writeAndRefresh(tool, args) {
+  setStatus(`Saving ${tool}…`);
+  const result = await invoke(tool, args);
+  await refreshDeck();
+  const next = result.data?.select;
+  if (next && scenes.some((scene) => scene.name === next)) current = next;
+  if (current && !scenes.some((scene) => scene.name === current)) current = scenes[0]?.name ?? null;
+  if (current) await loadScene(current);
+  if (tool === 'insert' && args.kind === 'image') {
+    select(Object.keys(data?.objects ?? {}).filter(oid => objectInfo(oid).loc === `${result.data.file}:${result.data.line}` && kindOf(oid) === 'image'));
+  }
+  await renderSlides();
+  if (current) setStatus(`Saved ${current}`);
+}
+
+function importImage(file) {
+  if (!data || !current) return;
+  if (!['image/png','image/jpeg'].includes(file.type) || !file.size || file.size > 20 * 1024 * 1024) {
+    setStatus('Choose a PNG/JPEG image up to 20 MiB', true);
+    return;
+  }
+  const scene = current, stop = build;
+  const c = el('canvas').getBoundingClientRect(), s = el('stage').getBoundingClientRect(), p = getComputedStyle(el('stage'));
+  const left = Math.max(c.left,s.left + parseFloat(p.paddingLeft)), right = Math.min(c.right,s.right - parseFloat(p.paddingRight));
+  const top = Math.max(c.top,s.top + parseFloat(p.paddingTop)), bottom = Math.min(c.bottom,s.bottom - parseFloat(p.paddingBottom));
+  const center = {x:(left+right-2*c.left)/2/scale, y:(top+bottom-2*c.top)/2/scale};
+  const room = {width:Math.max(1,right-left)/scale*.6,height:Math.max(1,bottom-top)/scale*.6};
   const task = async () => {
-    setStatus(`Saving ${tool}…`);
-    const result = await invoke(tool, args);
-    await refreshDeck();
-    const next = result.data?.select;
-    if (next && scenes.some((scene) => scene.name === next)) current = next;
-    if (current && !scenes.some((scene) => scene.name === current)) current = scenes[0]?.name ?? null;
-    if (current) await loadScene(current);
-    await renderSlides();
-    if (current) setStatus(`Saved ${current}`);
+    const expected = deck.revision;
+    let uploaded;
+    for (let offset = 0; offset < file.size; offset += 256 * 1024) {
+      setStatus(`Uploading image… ${Math.round(offset / file.size * 100)}%`);
+      const contentBase64 = await new Promise((resolve,reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result.split(',')[1]);
+        reader.onerror = () => reject(Error('Could not read image; choose the file again'));
+        reader.readAsDataURL(file.slice(offset,offset+256*1024));
+      });
+      uploaded = (await invoke('image_upload',{...(uploaded ? {uploadId:uploaded.uploadId} : {}),offset,totalBytes:file.size,mimeType:file.type,contentBase64})).data;
+    }
+    if (!uploaded?.complete || !uploaded.assetId) throw Error('Image upload did not finish; paste again');
+    const width = Math.min(room.width,room.height * uploaded.width / uploaded.height), height = width * uploaded.height / uploaded.width;
+    current = scene;
+    await writeAndRefresh('insert',{scene,stop,kind:'image',assetId:uploaded.assetId,expected,
+      sx:center.x-width/2,sy:center.y-height/2,ex:center.x+width/2,ey:center.y+height/2});
+    el('canvas').focus();
   };
-  queue = queue.then(task, task).catch((error) => setStatus(error.message, true));
+  queue = queue.then(task,task).catch(error => setStatus(error.message,true));
   return queue;
 }
 
@@ -585,6 +638,7 @@ function renderInspector() {
 }
 
 function renderActions() {
+  document.querySelector('.arrange-actions').hidden = !sel.length;
   el('group').disabled = sel.length < 2;
   el('ungroup').disabled = !sel.some((oid) => objectInfo(oid).group != null);
   for (const id of ['front', 'forward', 'backward', 'back']) el(id).disabled = !sel.length;
@@ -650,6 +704,14 @@ async function editText(oid) {
 // -- events ----------------------------------------------------------------
 
 const canvas = el('canvas');
+canvas.addEventListener('paste', event => {
+  if (event.target.closest('input,textarea,[contenteditable]')) return;
+  const files = Array.from(event.clipboardData?.items ?? []).filter(item => item.kind === 'file' && item.type.startsWith('image/')).map(item => item.getAsFile()).filter(Boolean);
+  if (!files.length) return;
+  event.preventDefault();
+  event.stopPropagation();
+  for (const file of files) importImage(file);
+});
 canvas.addEventListener('pointerdown', (event) => {
   if (event.button !== 0) return;
   if (event.target.closest('#inline')) return;
@@ -713,6 +775,15 @@ bind('insert-text', () => {
 bind('insert-rect', () => run('insert', {scene: current, kind: 'rectangle'}));
 bind('insert-circle', () => run('insert', {scene: current, kind: 'circle'}));
 bind('insert-arrow', () => run('insert', {scene: current, kind: 'arrow'}));
+bind('insert-image', () => el('image-upload').click());
+el('image-upload').addEventListener('change', event => {
+  for (const file of event.target.files) importImage(file);
+  event.target.value = '';
+  document.querySelector('.insert-menu').open = false;
+});
+document.querySelector('.insert-actions').addEventListener('click', event => {
+  if (event.target.closest('button')) document.querySelector('.insert-menu').open = false;
+});
 bind('group', () => commit([{scene: current, op: 'group', oid: sel[0], oids: sel}]));
 bind('ungroup', () => commit([{scene: current, op: 'ungroup', oid: sel[0], oids: sel}]));
 for (const [id, how] of [['front', 'front'], ['forward', 'forward'], ['backward', 'backward'], ['back', 'back']]) {
@@ -720,6 +791,7 @@ for (const [id, how] of [['front', 'front'], ['forward', 'forward'], ['backward'
 }
 
 el('zoom').addEventListener('input', () => {
+  zoomMode = 'relative';
   zoom = Number(el('zoom').value);
   if (data) draw().catch((error) => setStatus(error.message, true));
   saveState();
@@ -739,6 +811,56 @@ el('export').addEventListener('click', async () => {
     setStatus('PowerPoint ready');
   } catch (error) { setStatus(error.message, true); }
 });
+
+function applyLayout() {
+  const collapsed = slidesCollapsed || innerWidth < slidesWidth + 346;
+  const properties = inspectorOpen && innerWidth >= (collapsed ? 36 : slidesWidth) + inspectorWidth + 346;
+  document.body.style.setProperty('--slides-width', `${collapsed ? 36 : slidesWidth}px`);
+  document.body.style.setProperty('--inspector-width', `${properties ? inspectorWidth : 0}px`);
+  el('slide-sidebar').classList.toggle('collapsed', collapsed);
+  el('inspector').hidden = !properties;
+  el('slides-resizer').hidden = collapsed;
+  el('inspector-resizer').hidden = !properties;
+  el('toggle-slides').setAttribute('aria-expanded', String(!collapsed));
+  el('toggle-inspector').setAttribute('aria-expanded', String(properties));
+  for (const [id, value, min, max] of [['slides-resizer',slidesWidth,120,260],['inspector-resizer',inspectorWidth,200,320]]) {
+    for (const [key, number] of Object.entries({valuenow:value,valuemin:min,valuemax:max})) el(id).setAttribute(`aria-${key}`, String(number));
+  }
+  requestDraw();
+}
+
+for (const [id, side] of [['slides-resizer','slides'],['inspector-resizer','inspector']]) {
+  const handle = el(id);
+  let startX, startWidth, pointer;
+  const resize = (width) => {
+    if (side === 'slides') slidesWidth = bounded(width,160,120,260);
+    else inspectorWidth = bounded(width,240,200,320);
+    applyLayout();
+  };
+  handle.addEventListener('pointerdown', event => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    pointer = event.pointerId;
+    startX = event.clientX;
+    startWidth = side === 'slides' ? slidesWidth : inspectorWidth;
+    handle.setPointerCapture(pointer);
+  });
+  handle.addEventListener('pointermove', event => {
+    if (pointer === event.pointerId) resize(startWidth + (event.clientX - startX) * (side === 'slides' ? 1 : -1));
+  });
+  handle.addEventListener('lostpointercapture', () => { pointer = null; saveState(); });
+  handle.addEventListener('keydown', event => {
+    if (!['ArrowLeft','ArrowRight'].includes(event.key)) return;
+    event.preventDefault();
+    resize((side === 'slides' ? slidesWidth : inspectorWidth) + (event.key === 'ArrowRight' ? 20 : -20) * (side === 'slides' ? 1 : -1));
+    saveState();
+  });
+}
+bind('toggle-slides', () => { slidesCollapsed = !slidesCollapsed; applyLayout(); saveState(); });
+bind('toggle-inspector', () => { inspectorOpen = !inspectorOpen; applyLayout(); saveState(); });
+bind('fit', () => { zoomMode = 'fit'; zoom = 1; el('zoom').value = '1'; requestDraw(); saveState(); });
+bind('actual', () => { zoomMode = 'actual'; requestDraw(); saveState(); });
+window.addEventListener('resize', applyLayout);
 
 // The dock resizes by drag or by tab switches, which never fires a window
 // resize, so watch the stage itself.
