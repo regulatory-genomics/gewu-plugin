@@ -1,4 +1,5 @@
-import {cp, readFile} from 'node:fs/promises';
+import {cp, readFile, writeFile} from 'node:fs/promises';
+import {execFileSync} from 'node:child_process';
 import {join} from 'node:path';
 
 export function register({test, expect, startFixture}) {
@@ -74,6 +75,89 @@ export function register({test, expect, startFixture}) {
       expect(await source()).toBe(before);
     } finally { await fixture.close(); }
   });
+  test('floating assistant preserves slide selection, image editing and export', async ({page}) => {
+    test.setTimeout(300000);
+    const fixture = await startFixture({settings:{python:process.env.MANIMBLE_ENGINE_PYTHON,engineRoot:process.env.MANIMBLE_ENGINE_ROOT}});
+    try {
+      await page.setViewportSize({width:1440,height:900});
+      await cp(new URL('../fixtures/deck/',import.meta.url),join(fixture.root,'deck'),{recursive:true});
+      await page.goto(fixture.url);
+      await expect(page.getByRole('textbox',{name:'Message'})).toBeEnabled();
+      await page.getByRole('button',{name:'Show files',exact:true}).click();
+      await page.getByRole('tab',{name:'PREVIEW'}).click();
+      page.once('dialog',dialog=>dialog.accept('deck'));
+      await page.locator('.plugin-row').filter({hasText:'Manimble'}).getByRole('button',{name:'Open…',exact:true}).click();
+      const editor = page.frameLocator('iframe[title="Slide editor"]');
+      await expect(editor.locator('#canvas img')).toBeVisible({timeout:120000});
+      await editor.locator('body').evaluate(body=>{body.dataset.live='same-document';});
+      const screenshot = async name => { if(process.env.GEWU_UI_EVIDENCE) await page.screenshot({path:join(process.env.GEWU_UI_EVIDENCE,name+'.png')}); };
+      await screenshot('assistant-normal');
+      await page.getByRole('button',{name:'Expand editor',exact:true}).click();
+      await screenshot('assistant-collapsed');
+      await page.context().grantPermissions(['clipboard-read','clipboard-write']);
+      await page.evaluate(async()=>{
+        const canvas=document.createElement('canvas');canvas.width=80;canvas.height=40;
+        const c=canvas.getContext('2d');c.fillStyle='#f04d5a';c.fillRect(0,0,80,40);c.fillStyle='#ffffff';c.fillRect(8,8,24,24);
+        const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+        await navigator.clipboard.write([new ClipboardItem({'image/png':blob})]);
+      });
+      await editor.locator('#canvas').focus();
+      await page.keyboard.press('Control+V');
+      const source = ()=>readFile(join(fixture.root,'deck/slides.py'),'utf8');
+      const image = editor.locator('.hit[aria-label^="image"]');
+      await expect(image).toHaveAttribute('aria-selected','true',{timeout:60000});
+      await expect(editor.locator('#status')).toHaveText('Saved Intro',{timeout:60000});
+      const before = await source();
+      const bounds = await editor.locator('#canvas').boundingBox();
+      const launcher = page.getByRole('button',{name:'Open assistant',exact:true});
+      await launcher.click();
+      await screenshot('assistant-floating');
+      const prompt=page.getByRole('textbox',{name:'Message'});
+      await prompt.fill('Describe this slide');await prompt.press('Enter');
+      await expect(page.locator('#transcript')).toContainText('No plugin tool selected.');
+      await page.getByRole('button',{name:'Pin assistant',exact:true}).click();
+      await screenshot('assistant-pinned');
+      await expect(image).toHaveAttribute('aria-selected','true');
+      await page.getByRole('button',{name:'Unpin assistant',exact:true}).click();
+      await page.getByRole('button',{name:'Collapse assistant',exact:true}).click();
+      await expect.poll(()=>editor.locator('#canvas').boundingBox()).toEqual(bounds);
+      await expect(editor.locator('body')).toHaveAttribute('data-live','same-document');
+      await expect(image).toHaveAttribute('aria-selected','true');
+      await editor.locator('#canvas').press('ArrowRight');
+      await expect.poll(source,{timeout:60000}).not.toBe(before);
+      await expect(editor.locator('#status')).toHaveText('Saved Intro',{timeout:60000});
+      const moved=await source();
+      await editor.getByRole('button',{name:'Undo',exact:true}).click();
+      await expect.poll(source,{timeout:60000}).toBe(before);
+      await editor.getByRole('button',{name:'Redo',exact:true}).click();
+      await expect.poll(source,{timeout:60000}).toBe(moved);
+      await page.getByRole('button',{name:'Reload view',exact:true}).click();
+      await expect(image).toBeVisible({timeout:120000});
+      await launcher.click();
+      await page.setViewportSize({width:390,height:844});
+      await expect(page.getByRole('button',{name:'Collapse assistant',exact:true})).toBeInViewport();
+      await screenshot('assistant-narrow');
+      await page.getByRole('button',{name:'Collapse assistant',exact:true}).click();
+      await page.setViewportSize({width:1440,height:900});
+      await editor.getByRole('button',{name:'Export PPTX',exact:true}).click();
+      const download=editor.locator('#download');
+      await expect(download).toBeVisible({timeout:180000});
+      const response=await page.request.get(new URL(await download.getAttribute('href'),page.url()).href);
+      expect(response.ok()).toBe(true);
+      const output=join(fixture.root,'assistant-export.pptx');
+      await writeFile(output,await response.body());
+      execFileSync(process.env.MANIMBLE_ENGINE_PYTHON,['-c',`import sys,zipfile,io
+from PIL import Image
+with zipfile.ZipFile(sys.argv[1]) as z:
+    media=[n for n in z.namelist() if n.startswith('ppt/media/') and n.endswith('.png')]
+    assert media
+    for name in media:
+        Image.open(io.BytesIO(z.read(name))).verify()
+    assert any(sum(count for count,color in Image.open(io.BytesIO(z.read(name))).convert('RGB').getcolors(10000000) if color==(240,77,90))>1000 for name in media)
+    assert any(b'/image' in z.read(n) for n in z.namelist() if n.startswith('ppt/slides/_rels/'))
+`,output],{timeout:30000});
+    } finally {await fixture.close();}
+  });
   test('canvas fits the visible stage and side panels never cover it', async ({page}) => {
     test.setTimeout(180000);
     const fixture = await startFixture({settings:{python:process.env.MANIMBLE_ENGINE_PYTHON, engineRoot:process.env.MANIMBLE_ENGINE_ROOT}});
@@ -91,10 +175,7 @@ export function register({test, expect, startFixture}) {
       await expect(editor.locator('#inspector')).toBeHidden();
       if (process.env.GEWU_UI_EVIDENCE) await page.screenshot({path:join(process.env.GEWU_UI_EVIDENCE,'normal.png')});
       await page.getByRole('button',{name:'Expand editor',exact:true}).click();
-      if (process.env.GEWU_UI_EVIDENCE) await page.screenshot({path:join(process.env.GEWU_UI_EVIDENCE,'focus-right.png')});
-      await page.getByLabel('Conversation position').selectOption('bottom');
-      if (process.env.GEWU_UI_EVIDENCE) await page.screenshot({path:join(process.env.GEWU_UI_EVIDENCE,'focus-bottom.png')});
-      await page.getByLabel('Conversation position').selectOption('hidden');
+      if (process.env.GEWU_UI_EVIDENCE) await page.screenshot({path:join(process.env.GEWU_UI_EVIDENCE,'focus-collapsed.png')});
       for (const width of [400,700,1000,1400]) {
         await page.setViewportSize({width,height:900});
         if (width >= 1000) {
