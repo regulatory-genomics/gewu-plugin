@@ -805,7 +805,7 @@ el('export').addEventListener('click', async () => {
     if (!resource) throw Error('The export produced no PowerPoint file');
     const {url} = await rpc('resolveResource', {resource});
     const link = el('download');
-    link.href = url;
+    link.href = `${url}${url.includes('?') ? '&' : '?'}download=1`;
     link.hidden = false;
     link.textContent = 'Download PowerPoint';
     setStatus('PowerPoint ready');

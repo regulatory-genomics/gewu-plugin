@@ -142,6 +142,9 @@ export function register({test, expect, startFixture}) {
       await editor.getByRole('button',{name:'Export PPTX',exact:true}).click();
       const download=editor.locator('#download');
       await expect(download).toBeVisible({timeout:180000});
+      const browserDownload = page.waitForEvent('download');
+      await download.click();
+      expect((await browserDownload).suggestedFilename()).toBe('deck.pptx');
       const response=await page.request.get(new URL(await download.getAttribute('href'),page.url()).href);
       expect(response.ok()).toBe(true);
       const output=join(fixture.root,'assistant-export.pptx');
