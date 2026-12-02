@@ -1,7 +1,7 @@
 {
   "apiVersion": "gewu.plugin/v1",
   "id": "manimble",
-  "version": "0.2.9",
+  "version": "0.3.0",
   "title": "Manimble",
   "scope": "resource",
   "backend": {
@@ -93,5 +93,10 @@
       ],
       "renderer": "preview"
     }
-  ]
+  ],
+  "objectAgent": {
+    "resolveTool": "object_resolve",
+    "contextTool": "object_context",
+    "editTools": ["object_edit"]
+  }
 }

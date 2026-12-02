@@ -364,3 +364,39 @@ main {
 .slide-sidebar.collapsed .slide { height: 28px; margin-bottom: 5px; }
 .slide-sidebar.collapsed .slide::before { inset: 4px 0 auto; text-align: center; }
 #stage.canvas-overflow { align-items: flex-start; justify-content: flex-start; }
+
+/* An object agent's live status, shown on its slide and on the delegate button. */
+.slide[data-agent-status] .name::after,
+#delegate[data-agent-status]::after {
+  content: attr(data-agent-status);
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 10px;
+  text-transform: none;
+}
+
+/* A floating entry beside an annotated object: the work stays on screen and
+   one click opens the agent's conversation in the host side pane. */
+.agent-badge {
+  position: absolute;
+  z-index: 6;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid #3d6284;
+  border-radius: 11px;
+  background: #101820;
+  color: #dbe7f3;
+  font: 12px/1 var(--mono);
+  cursor: pointer;
+  box-shadow: 0 2px 8px #0008;
+}
+.agent-badge:hover { border-color: var(--accent); color: var(--accent); }
+.agent-badge[data-status="running"],
+.agent-badge[data-status="starting"] { border-color: #3d6284; }
+.agent-badge[data-status="waiting_input"] { border-color: #d98b00; color: #f0b34a; }
+.agent-badge[data-status="completed"] { border-color: #2f6b45; color: #67c98a; }
+.agent-badge[data-status="failed"] { border-color: #7d3333; color: #f08a8a; }

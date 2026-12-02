@@ -944,5 +944,195 @@
         }
       }
     }
+  },
+  {
+    "name": "object_resolve",
+    "description": "Resolve a delegated slide or element to a stable object reference and its revision.",
+    "effect": "read",
+    "target": "backend",
+    "exposeToAgent": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "document",
+        "target"
+      ],
+      "properties": {
+        "document": {
+          "type": "object"
+        },
+        "target": {
+          "type": "object"
+        }
+      }
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
+    "name": "object_context",
+    "description": "Read the delegated slide or element (its text, kind and sibling object ids) without a live editor.",
+    "effect": "read",
+    "target": "backend",
+    "exposeToAgent": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "document",
+        "target"
+      ],
+      "properties": {
+        "document": {
+          "type": "object"
+        },
+        "target": {
+          "type": "object"
+        }
+      }
+    },
+    "outputSchema": {
+      "type": "object"
+    }
+  },
+  {
+    "name": "object_edit",
+    "description": "Edit the delegated object. A bound element is fixed; a bound slide requires oid to name the element on it. Pass the engine edit payload (op, value, ...).",
+    "effect": "write",
+    "target": "backend",
+    "exposeToAgent": true,
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "document",
+        "target",
+        "op"
+      ],
+      "properties": {
+        "document": {
+          "type": "object"
+        },
+        "target": {
+          "type": "object"
+        },
+        "op": {
+          "enum": [
+            "text",
+            "wrap",
+            "font",
+            "style",
+            "color",
+            "move",
+            "delete",
+            "endpoints",
+            "resize",
+            "decorate",
+            "link",
+            "highlight",
+            "align",
+            "columns",
+            "spacing",
+            "clear_format",
+            "size",
+            "order",
+            "group",
+            "ungroup",
+            "rotate",
+            "table"
+          ]
+        },
+        "stop": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "value": {
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        "dx": {
+          "type": "number"
+        },
+        "dy": {
+          "type": "number"
+        },
+        "ratio": {
+          "type": "number"
+        },
+        "width": {
+          "type": "number"
+        },
+        "height": {
+          "type": "number"
+        },
+        "degrees": {
+          "type": "number"
+        },
+        "sx": {
+          "type": "number"
+        },
+        "sy": {
+          "type": "number"
+        },
+        "ex": {
+          "type": "number"
+        },
+        "ey": {
+          "type": "number"
+        },
+        "side": {
+          "enum": [
+            "left",
+            "right"
+          ]
+        },
+        "font": {
+          "type": "string"
+        },
+        "weight": {
+          "type": "string"
+        },
+        "slant": {
+          "type": "string"
+        },
+        "styles": {
+          "type": "object"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "on": {
+          "type": "boolean"
+        },
+        "url": {
+          "type": "string"
+        },
+        "color": {
+          "type": "string"
+        },
+        "opacity": {
+          "type": "number"
+        },
+        "rows": {
+          "type": "array"
+        },
+        "build": {
+          "type": "boolean"
+        },
+        "oid": {
+          "type": [
+            "string",
+            "integer"
+          ]
+        }
+      }
+    },
+    "outputSchema": {
+      "type": "object"
+    }
   }
 ]

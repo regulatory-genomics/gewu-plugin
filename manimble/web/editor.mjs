@@ -27,6 +27,8 @@ let placing = null;          // text waiting for a click on the slide
 let copied = null;           // the code Copy took, for Paste
 let pasted = 0;              // each paste steps a little further down-right
 let firstLoad = true;
+let hostBinding = null;      // the deck this view is bound to, for delegated agents
+let agentItems = [];         // latest object-agent summaries for this deck
 const urls = new Map();
 
 function setStatus(text, error = false) {
@@ -38,6 +40,7 @@ window.addEventListener('message', ({source, data: message, ports}) => {
   if (source !== parent || message?.type !== 'gewu.view.bound' || !ports[0]) return;
   const port = ports[0];
   const epoch = message.context.viewEpoch;
+  hostBinding = message.context.bindingResource ?? null;
   saved = message.context.state ?? {};
   build = Number.isInteger(saved.build) ? saved.build : 0;
   zoom = bounded(saved.zoom, 1, .3, 2);
@@ -51,6 +54,10 @@ window.addEventListener('message', ({source, data: message, ports}) => {
   const pending = new Map();
   let id = 0;
   port.onmessage = ({data: reply}) => {
+    if (reply?.type === 'gewu.host.event' && reply.viewEpoch === epoch) {
+      hostEvent(reply.event, reply.payload);
+      return;
+    }
     const entry = pending.get(reply.id);
     if (!entry) return;
     pending.delete(reply.id);
@@ -144,8 +151,121 @@ function report() {
   rpc('publishContext', {summary: `${where}${what}`}).catch(() => {});
 }
 
+// -- delegated agents ------------------------------------------------------
+
+const slideUri = (scene) => `manimble:///slide/${encodeURIComponent(scene)}`;
+const elementUri = (scene, oid) => `${slideUri(scene)}/object/${encodeURIComponent(String(oid))}`;
+
+function delegatedTarget() {
+  if (!hostBinding || !current) return null;
+  return {
+    document: structuredClone(hostBinding),
+    object: sel.length
+      ? {uri: elementUri(current, sel[0]), type: 'manimble.element'}
+      : {uri: slideUri(current), type: 'manimble.slide'},
+  };
+}
+
+function renderDelegate() {
+  const button = el('delegate');
+  if (!button) return;
+  button.disabled = !data || !hostBinding;
+  button.textContent = sel.length ? 'Delegate selection…' : 'Delegate slide…';
+  button.title = sel.length
+    ? 'Send the selected element to an independent agent'
+    : 'Send this slide to an independent agent';
+}
+
+function targetScene(uri) {
+  const match = /^manimble:\/\/\/slide\/([^/]+)(?:\/object\/([^/]+))?$/.exec(uri ?? '');
+  return match ? {scene: decodeURIComponent(match[1]), oid: match[2] ? decodeURIComponent(match[2]) : null} : null;
+}
+
+function badgeFor(items, label) {
+  const active = items.find((item) => ['starting','running','waiting_input'].includes(item.turn?.status)) ?? items.at(-1);
+  const status = active?.turn?.status ?? 'starting';
+  const badge = document.createElement('button');
+  badge.type = 'button';
+  badge.className = 'agent-badge';
+  badge.dataset.status = status;
+  badge.textContent = items.length > 1 ? `✦ ${items.length}` : '✦';
+  badge.title = `${items.length} agent${items.length === 1 ? '' : 's'} · ${status}`;
+  badge.setAttribute('aria-label', `${label}: ${items.length} agent${items.length === 1 ? '' : 's'}, ${status}`);
+  badge.addEventListener('pointerdown', (event) => event.stopPropagation());
+  badge.addEventListener('click', (event) => {
+    event.stopPropagation();
+    if (active?.binding?.id) rpc('openObjectAgent', {bindingId: active.binding.id, target: active.binding.target.object, document: active.binding.target.document}).catch((error) => setStatus(error.message, true));
+  });
+  return badge;
+}
+
+function renderAgentBadges() {
+  const layer = el('canvas')?.querySelector('#objects');
+  if (!layer) return;
+  for (const old of layer.querySelectorAll('.agent-badge')) old.remove();
+  const byOid = new Map(), slide = [];
+  for (const item of agentItems) {
+    const found = targetScene(item.binding?.target?.object?.uri);
+    if (!found || found.scene !== current) continue;
+    if (found.oid) {
+      const list = byOid.get(found.oid) ?? [];
+      list.push(item);
+      byOid.set(found.oid, list);
+    } else {
+      slide.push(item);
+    }
+  }
+  for (const [oid, items] of byOid) {
+    const hit = layer.querySelector(`.hit[data-oid="${CSS.escape(oid)}"]`);
+    if (!hit) continue;
+    const badge = badgeFor(items, `Agent on ${objectInfo(oid).kind ?? 'object'}`);
+    badge.style.left = `${hit.offsetLeft + hit.offsetWidth - 10}px`;
+    badge.style.top = `${hit.offsetTop - 10}px`;
+    layer.append(badge);
+  }
+  if (slide.length) {
+    const badge = badgeFor(slide, 'Agent on this slide');
+    badge.style.left = '12px';
+    badge.style.top = '12px';
+    layer.append(badge);
+  }
+}
+
+function hostEvent(event, payload) {
+  if (event === 'objectAgent.locate') {
+    const found = targetScene(payload?.target?.object?.uri);
+    if (!found) return;
+    const task = async () => {
+      if (found.scene !== current) { await loadScene(found.scene); await renderSlides(); }
+      select(found.oid ? [found.oid] : []);
+      await draw();
+      el('canvas').focus();
+    };
+    queue = queue.then(task, task).catch((error) => setStatus(error.message, true));
+    return;
+  }
+  if (event === 'objectAgent.status' && Array.isArray(payload?.items)) {
+    agentItems = payload.items;
+    const states = new Map();
+    for (const item of agentItems) {
+      const found = targetScene(item.binding?.target?.object?.uri);
+      if (found) states.set(found.scene, item.turn?.status ?? 'starting');
+    }
+    for (const item of el('slides').children) {
+      const status = states.get(item.dataset.scene);
+      if (status) item.dataset.agentStatus = status;
+      else delete item.dataset.agentStatus;
+    }
+    const mine = states.get(current);
+    if (mine) el('delegate').dataset.agentStatus = mine;
+    else delete el('delegate').dataset.agentStatus;
+    renderAgentBadges();
+  }
+}
+
 function saveState() {
   if (!rpc) return;
+  renderDelegate();
   const state = {zoom, zoomMode, slidesWidth, slidesCollapsed, inspectorWidth, inspectorOpen, selection: sel.map(String)};
   if (current) state.scene = current;
   if (build) state.build = build;
@@ -451,6 +571,7 @@ async function draw() {
   }
   renderInspector();
   renderActions();
+  renderAgentBadges();
 }
 
 function addHandles(hit, oid) {
@@ -1077,6 +1198,11 @@ el('zoom').addEventListener('input', () => {
   zoom = Number(el('zoom').value);
   if (data) draw().catch((error) => setStatus(error.message, true));
   saveState();
+});
+
+el('delegate').addEventListener('click', () => {
+  const target = delegatedTarget();
+  if (target) rpc('annotateObject', target).catch((error) => setStatus(error.message, true));
 });
 
 el('export').addEventListener('click', async () => {

@@ -61,6 +61,28 @@ def from_uri(root, uri):
     return inside(root, value)
 
 
+OBJECT_PREFIX = "manimble:///"
+
+
+def object_uri(scene, oid=None):
+    base = OBJECT_PREFIX + "slide/" + quote(str(scene), safe="")
+    return base if oid is None else base + "/object/" + quote(str(oid), safe="")
+
+
+def split_object_uri(uri):
+    if not isinstance(uri, str) or not uri.startswith(OBJECT_PREFIX):
+        raise ProtocolError("invalid_target", "Expected a manimble:/// slide or element reference")
+    parts = uri[len(OBJECT_PREFIX):].split("/")
+    if len(parts) not in (2, 4) or parts[0] != "slide" or not parts[1]:
+        raise ProtocolError("invalid_target", "Expected manimble:///slide/<scene>[/object/<oid>]")
+    scene = unquote(parts[1])
+    if len(parts) == 2:
+        return scene, None
+    if parts[2] != "object" or not parts[3]:
+        raise ProtocolError("invalid_target", "Expected an element reference under the slide")
+    return scene, unquote(parts[3])
+
+
 def success(data, resources=(), **extra):
     return {"ok": True, "data": data, "resources": list(resources), **extra}
 
@@ -210,6 +232,7 @@ class Adapter:
         if binding.get("type") != "manimble.deck":
             raise ProtocolError("DECK_REQUIRED", "Select a workspace directory as a Manimble deck")
         self.deck = from_uri(self.workspace, binding["uri"])
+        self.document = {"uri": binding["uri"], "type": "manimble.deck"}
         if not self.deck.is_dir():
             raise ProtocolError("DECK_NOT_FOUND", "Manimble deck directory does not exist")
         config = params["settings"]
@@ -432,11 +455,96 @@ class Adapter:
                         "altText": scene.get("altText") or "",
                         "frames": frames, "revision": self.deck_revision()}, [source, *frames])
 
+    def object_target(self, document, target):
+        """Validate a delegated reference against the bound deck."""
+        if not isinstance(document, dict) or document.get("type") != "manimble.deck" \
+                or document.get("uri") != self.document["uri"]:
+            raise ProtocolError("invalid_target", "This reference is not the bound Manimble deck")
+        if not isinstance(target, dict):
+            raise ProtocolError("invalid_target", "Missing object reference")
+        scene, oid = split_object_uri(target.get("uri"))
+        expected = "manimble.element" if oid is not None else "manimble.slide"
+        if target.get("type") != expected:
+            raise ProtocolError("invalid_target", "Object type does not match its reference")
+        return scene, oid, {"uri": object_uri(scene, oid), "type": expected,
+                            "revision": self.deck_revision()}
+
+    def object_scene(self, scene):
+        data = self.engine.request("scene", name=scene, timeout=120)
+        if data.get("status") != "ready":
+            raise ProtocolError("target_missing", str(data.get("error") or "The slide is unavailable")[:500])
+        return data
+
+    @staticmethod
+    def brief_object(scene, oid, info):
+        return {"uri": object_uri(scene, oid), "type": "manimble.element", "oid": str(oid),
+                "kind": info.get("kind"), "value": str(info.get("value") or "")[:100]}
+
+    def object_resolve(self, args):
+        scene, oid, ref = self.object_target(args["document"], args["target"])
+        if oid is None:
+            # The deck's scene list is enough; no render is needed to prove it exists.
+            names = {item["name"] for item in self.engine.request("state", timeout=30)["scenes"]}
+            if scene not in names:
+                raise ProtocolError("target_missing", "That slide is not in this deck")
+            label = scene
+        else:
+            data = self.object_scene(scene)
+            info = (data.get("objects") or {}).get(oid)
+            if info is None:
+                raise ProtocolError("target_missing", "That element is not on this slide")
+            label = str(info.get("value") or info.get("kind") or oid)[:120]
+        return success({"document": {**self.document, "revision": ref["revision"]},
+                        "object": ref, "label": label})
+
+    def object_context(self, args):
+        scene, oid, ref = self.object_target(args["document"], args["target"])
+        data = self.object_scene(scene)
+        objects = data.get("objects") or {}
+        if oid is not None and oid not in objects:
+            raise ProtocolError("target_missing", "That element is not on this slide")
+        # Bound the outline: the host caps the whole context at 8 KiB.
+        outline = [self.brief_object(scene, item, info) for item, info in list(objects.items())[:24]]
+        summary = {"slide": scene, "builds": len(data.get("stops") or []), "objects": outline,
+                   "notes": str(data.get("notes") or "")[:300]}
+        if oid is not None:
+            summary["selected"] = self.brief_object(scene, oid, objects[oid])
+        source = self.reference(inside(self.deck, data["source"]["file"]), "manimble.source")
+        return success({"contextRef": ref, "summary": summary}, [source])
+
+    def object_edit(self, args, context, control):
+        scene, bound_oid, _ = self.object_target(args.pop("document"), args.pop("target"))
+        pinned = (context.get("contextRef") or {}).get("revision")
+        if not isinstance(pinned, str) or not pinned:
+            raise ProtocolError("CONTEXT_UNAVAILABLE", "Read the object before editing it")
+        if bound_oid is not None:
+            # A bound element cannot be redirected by a model-supplied oid.
+            oid = bound_oid
+            args.pop("oid", None)
+        else:
+            oid = args.pop("oid", None)
+            if oid is None:
+                raise ProtocolError("invalid_target", "Name the element to edit with oid")
+            oid = str(oid)
+        op = args.pop("op", None)
+        if not op:
+            raise ProtocolError("invalid_target", "Missing edit operation")
+        payload = {"scene": scene, "oid": oid, "op": op,
+                   **{key: value for key, value in args.items() if value is not None},
+                   "expected": pinned}
+        return self.write("edit", payload, control)
+
     def foreground_call(self, tool, args, context, control):
         if tool == 'image_upload':
             return self.image_upload(args, control)
         if tool == "state":
             return self.state()
+        if tool == "object_resolve":
+            return self.object_resolve(args)
+        if tool == "object_context":
+            return self.object_context(args)
+        if tool == "object_edit":
+            return self.object_edit(args, context, control)
         if tool == "scene":
             return self.scene(args["scene"], control)
         if tool in ("slide", "insert", "edit", "undo", "redo"):

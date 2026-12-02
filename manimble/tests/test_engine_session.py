@@ -14,7 +14,8 @@ import zipfile
 
 PLUGIN = Path(__file__).resolve().parents[1]
 TOOLS = {"describe", "source", "state", "scene", "render", "edit_source", "slide", "copy", "insert", "edit", "notes",
-         "undo", "redo", "export", "image_upload"}
+         "undo", "redo", "export", "image_upload",
+         "object_resolve", "object_context", "object_edit"}
 
 
 def load_adapter():
@@ -223,6 +224,47 @@ class RealEngine(unittest.TestCase):
                                 {"callId": "stale-write"}, ctrl)
         self.assertFalse(refused["ok"], refused)
         self.assertEqual(refused["error"]["code"], "STALE_REVISION")
+
+    def test_object_tools_resolve_context_and_write_one_element(self):
+        instance, _ = self.open("edit")
+        document = {"uri": "workspace:///edit", "type": "manimble.deck"}
+        slide_ref = {"uri": "manimble:///slide/Intro", "type": "manimble.slide"}
+        resolved = self.call(instance, "object_resolve", {"document": document, "target": slide_ref})["data"]
+        self.assertEqual(resolved["object"]["uri"], "manimble:///slide/Intro")
+        self.assertTrue(resolved["object"]["revision"])
+
+        scene = self.call(instance, "scene", {"scene": "Intro"})["data"]
+        oid, _ = next((oid, info) for oid, info in scene["objects"].items() if info["kind"] == "text")
+        element = {"uri": f"manimble:///slide/Intro/object/{oid}", "type": "manimble.element"}
+        self.call(instance, "object_resolve", {"document": document, "target": element})
+        context = self.call(instance, "object_context", {"document": document, "target": element})["data"]
+        self.assertEqual(context["summary"]["selected"]["oid"], oid)
+        ctrl = SimpleNamespace(cancelled=threading.Event(), progress=lambda _: None)
+        edited = instance.call("object_edit",
+                               {"document": document, "target": element, "op": "text", "value": "Agent title"},
+                               {"callId": "object-edit", "contextRef": context["contextRef"]}, ctrl)
+        self.assertTrue(edited["ok"], edited)
+        after = self.call(instance, "object_context", {"document": document, "target": element})["data"]
+        self.assertEqual(after["summary"]["selected"]["value"], "Agent title")
+
+        # A revision read before another edit must not overwrite the newer deck.
+        refused = instance.call("object_edit",
+                                {"document": document, "target": element, "op": "text", "value": "Overwrite"},
+                                {"callId": "object-stale", "contextRef": context["contextRef"]}, ctrl)
+        self.assertFalse(refused["ok"], refused)
+        self.assertEqual(refused["error"]["code"], "STALE_REVISION")
+
+        # A slide-bound agent names the element it edits; the slide stays fixed.
+        slide_context = self.call(instance, "object_context", {"document": document, "target": slide_ref})["data"]
+        self.assertTrue(instance.call("object_edit",
+                                      {"document": document, "target": slide_ref, "oid": oid,
+                                       "op": "text", "value": "Slide title"},
+                                      {"callId": "slide-edit", "contextRef": slide_context["contextRef"]}, ctrl)["ok"])
+        # A reference from another deck is never accepted as this one.
+        foreign = instance.call("object_context",
+                                {"document": {"uri": "workspace:///other", "type": "manimble.deck"},
+                                 "target": slide_ref}, {"callId": "foreign"}, ctrl)
+        self.assertEqual(foreign["error"]["code"], "invalid_target")
 
     def test_slide_operations_change_order_and_survive_undo(self):
         instance, _ = self.open("show")
