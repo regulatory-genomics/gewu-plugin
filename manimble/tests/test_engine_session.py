@@ -236,20 +236,21 @@ class RealEngine(unittest.TestCase):
         scene = self.call(instance, "scene", {"scene": "Intro"})["data"]
         oid, _ = next((oid, info) for oid, info in scene["objects"].items() if info["kind"] == "text")
         element = {"uri": f"manimble:///slide/Intro/object/{oid}", "type": "manimble.element"}
-        self.call(instance, "object_resolve", {"document": document, "target": element})
-        context = self.call(instance, "object_context", {"document": document, "target": element})["data"]
+        bound = self.call(instance, "object_resolve", {"document": document, "target": element})["data"]["object"]
+        self.assertIn("ref=", bound["uri"])
+        context = self.call(instance, "object_context", {"document": document, "target": bound})["data"]
         self.assertEqual(context["summary"]["selected"]["oid"], oid)
         ctrl = SimpleNamespace(cancelled=threading.Event(), progress=lambda _: None)
         edited = instance.call("object_edit",
-                               {"document": document, "target": element, "op": "text", "value": "Agent title"},
+                               {"document": document, "target": bound, "op": "text", "value": "Agent title"},
                                {"callId": "object-edit", "contextRef": context["contextRef"]}, ctrl)
         self.assertTrue(edited["ok"], edited)
-        after = self.call(instance, "object_context", {"document": document, "target": element})["data"]
+        after = self.call(instance, "object_context", {"document": document, "target": bound})["data"]
         self.assertEqual(after["summary"]["selected"]["value"], "Agent title")
 
         # A revision read before another edit must not overwrite the newer deck.
         refused = instance.call("object_edit",
-                                {"document": document, "target": element, "op": "text", "value": "Overwrite"},
+                                {"document": document, "target": bound, "op": "text", "value": "Overwrite"},
                                 {"callId": "object-stale", "contextRef": context["contextRef"]}, ctrl)
         self.assertFalse(refused["ok"], refused)
         self.assertEqual(refused["error"]["code"], "STALE_REVISION")
@@ -265,6 +266,37 @@ class RealEngine(unittest.TestCase):
                                 {"document": {"uri": "workspace:///other", "type": "manimble.deck"},
                                  "target": slide_ref}, {"callId": "foreign"}, ctrl)
         self.assertEqual(foreign["error"]["code"], "invalid_target")
+
+    def test_object_binding_follows_its_source_line(self):
+        # An engine oid is creation order: inserting an object above the bound
+        # one must not retarget the binding to the neighbour.
+        instance, _ = self.open("edit")
+        document = {"uri": "workspace:///edit", "type": "manimble.deck"}
+        scene = self.call(instance, "scene", {"scene": "Intro"})["data"]
+        oid, info = next((oid, item) for oid, item in scene["objects"].items() if item["kind"] == "text")
+        element = {"uri": f"manimble:///slide/Intro/object/{oid}", "type": "manimble.element"}
+        bound = self.call(instance, "object_resolve", {"document": document, "target": element})["data"]["object"]
+        original = info["value"]
+        deck = self.call(instance, "describe", {})["data"]
+        ref = next(item["source"] for item in deck["scenes"] if item["name"] == "Intro")
+        source = self.call(instance, "source", {"scene": "Intro"})["data"]
+        text = source["text"].replace(
+            "    def construct(self):\n",
+            '    def construct(self):\n        self.add(Text("Inserted neighbour"))\n', 1)
+        self.assertNotEqual(text, source["text"])
+        self.call(instance, "edit_source", {"scene": "Intro", "source": ref,
+                                            "expectedText": source["text"], "text": text})
+        context = self.call(instance, "object_context", {"document": document, "target": bound})["data"]
+        self.assertEqual(context["summary"]["selected"]["value"], original)
+        ctrl = SimpleNamespace(cancelled=threading.Event(), progress=lambda _: None)
+        edited = instance.call("object_edit",
+                               {"document": document, "target": bound, "op": "text", "value": "Followed title"},
+                               {"callId": "follow-edit", "contextRef": context["contextRef"]}, ctrl)
+        self.assertTrue(edited["ok"], edited)
+        script = self.workspace / "edit/slides.py"
+        written = script.read_text()
+        self.assertIn('Text("Inserted neighbour")', written)
+        self.assertIn('Text("Followed title")', written)
 
     def test_slide_operations_change_order_and_survive_undo(self):
         instance, _ = self.open("show")

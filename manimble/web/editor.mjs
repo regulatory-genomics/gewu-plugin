@@ -177,8 +177,15 @@ function renderDelegate() {
 }
 
 function targetScene(uri) {
-  const match = /^manimble:\/\/\/slide\/([^/]+)(?:\/object\/([^/]+))?$/.exec(uri ?? '');
+  const match = /^manimble:\/\/\/slide\/([^/?#]+)(?:\/object\/([^/?#]+))?(?:[?#].*)?$/.exec(uri ?? '');
   return match ? {scene: decodeURIComponent(match[1]), oid: match[2] ? decodeURIComponent(match[2]) : null} : null;
+}
+
+// Host status covers the whole workspace; badges belong to this deck only.
+function myItems() {
+  const uri = hostBinding?.uri;
+  return agentItems.filter((item) => item.binding?.target?.document?.uri === uri
+    && item.binding?.target?.document?.type === 'manimble.deck');
 }
 
 function badgeFor(items, label) {
@@ -204,7 +211,7 @@ function renderAgentBadges() {
   if (!layer) return;
   for (const old of layer.querySelectorAll('.agent-badge')) old.remove();
   const byOid = new Map(), slide = [];
-  for (const item of agentItems) {
+  for (const item of myItems()) {
     const found = targetScene(item.binding?.target?.object?.uri);
     if (!found || found.scene !== current) continue;
     if (found.oid) {
@@ -247,7 +254,7 @@ function hostEvent(event, payload) {
   if (event === 'objectAgent.status' && Array.isArray(payload?.items)) {
     agentItems = payload.items;
     const states = new Map();
-    for (const item of agentItems) {
+    for (const item of myItems()) {
       const found = targetScene(item.binding?.target?.object?.uri);
       if (found) states.set(found.scene, item.turn?.status ?? 'starting');
     }

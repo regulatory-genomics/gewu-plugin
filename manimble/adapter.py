@@ -62,25 +62,30 @@ def from_uri(root, uri):
 
 
 OBJECT_PREFIX = "manimble:///"
+ANCHORS = "object-anchors.json"
+ANCHOR_LOCK = threading.Lock()
 
 
-def object_uri(scene, oid=None):
+def object_uri(scene, oid=None, ref=None):
     base = OBJECT_PREFIX + "slide/" + quote(str(scene), safe="")
-    return base if oid is None else base + "/object/" + quote(str(oid), safe="")
+    uri = base if oid is None else base + "/object/" + quote(str(oid), safe="")
+    return uri if ref is None else uri + "?ref=" + quote(ref, safe="")
 
 
 def split_object_uri(uri):
     if not isinstance(uri, str) or not uri.startswith(OBJECT_PREFIX):
         raise ProtocolError("invalid_target", "Expected a manimble:/// slide or element reference")
-    parts = uri[len(OBJECT_PREFIX):].split("/")
+    path, _, query = uri.partition("?")
+    parts = path[len(OBJECT_PREFIX):].split("/")
     if len(parts) not in (2, 4) or parts[0] != "slide" or not parts[1]:
         raise ProtocolError("invalid_target", "Expected manimble:///slide/<scene>[/object/<oid>]")
     scene = unquote(parts[1])
+    ref = next((unquote(pair[4:]) for pair in query.split("&") if pair.startswith("ref=")), None)
     if len(parts) == 2:
-        return scene, None
+        return scene, None, ref
     if parts[2] != "object" or not parts[3]:
         raise ProtocolError("invalid_target", "Expected an element reference under the slide")
-    return scene, unquote(parts[3])
+    return scene, unquote(parts[3]), ref
 
 
 def success(data, resources=(), **extra):
@@ -462,12 +467,12 @@ class Adapter:
             raise ProtocolError("invalid_target", "This reference is not the bound Manimble deck")
         if not isinstance(target, dict):
             raise ProtocolError("invalid_target", "Missing object reference")
-        scene, oid = split_object_uri(target.get("uri"))
+        scene, oid, ref = split_object_uri(target.get("uri"))
         expected = "manimble.element" if oid is not None else "manimble.slide"
         if target.get("type") != expected:
             raise ProtocolError("invalid_target", "Object type does not match its reference")
-        return scene, oid, {"uri": object_uri(scene, oid), "type": expected,
-                            "revision": self.deck_revision()}
+        return scene, oid, ref, {"uri": object_uri(scene, oid, ref), "type": expected,
+                                 "revision": self.deck_revision()}
 
     def object_scene(self, scene):
         data = self.engine.request("scene", name=scene, timeout=120)
@@ -475,13 +480,82 @@ class Adapter:
             raise ProtocolError("target_missing", str(data.get("error") or "The slide is unavailable")[:500])
         return data
 
+    # -- object identity -----------------------------------------------------
+    # An engine oid is an object's place in its slide's creation order, so an
+    # object inserted above it renames it. Bindings therefore remember the
+    # source line that makes the object, and follow it on every read.
+
+    def anchors(self, data):
+        """{anchor: oid} where the anchor names one creation line in the slide."""
+        source = data.get("source") or {}
+        rows = str(source.get("text") or "").splitlines()
+        start = int(source.get("start") or 0)
+        found, seen = {}, {}
+        for oid, info in (data.get("objects") or {}).items():
+            file, _, line = str(info.get("loc") or "").rpartition(":")
+            index = int(line) - start if line.isdigit() else -1
+            if not 0 <= index < len(rows):
+                continue
+            code = rows[index].strip()
+            if not code:
+                continue
+            base = hashlib.sha256(f"{info.get('kind')}|{file}|{code}".encode()).hexdigest()[:12]
+            seen[base] = seen.get(base, -1) + 1
+            found[f"{base}-{seen[base]}"] = str(oid)
+        return found
+
+    def anchor_of(self, data, oid):
+        return next((token for token, item in self.anchors(data).items() if item == str(oid)), None)
+
+    def binding_file(self):
+        return self.cache / ANCHORS
+
+    def bindings(self):
+        try:
+            return json.loads(self.binding_file().read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def remember(self, ref, token):
+        with ANCHOR_LOCK:
+            rows = self.bindings()
+            if token is None:
+                if rows.pop(ref, None) is None:
+                    return
+            else:
+                if rows.get(ref) == token:
+                    return
+                rows[ref] = token
+            path = self.binding_file()
+            temporary = path.with_suffix(".tmp")
+            temporary.write_text(json.dumps(rows))
+            os.replace(temporary, path)
+
+    def bind(self, scene, data, oid):
+        token = self.anchor_of(data, oid)
+        if token is None:
+            raise ProtocolError("target_missing", "That element has no source line to identify it")
+        ref = secrets.token_hex(8)
+        self.remember(ref, token)
+        return ref, object_uri(scene, oid, ref)
+
+    def follow(self, scene, data, oid, ref):
+        """The bound object's current oid; fails closed instead of guessing."""
+        token = self.bindings().get(ref)
+        if token is None:
+            raise ProtocolError("target_missing", "This object binding expired; select the object again")
+        found = self.anchors(data).get(token)
+        if found is None:
+            raise ProtocolError("target_missing", "The bound object was rewritten or removed; select it again")
+        return found
+
     @staticmethod
     def brief_object(scene, oid, info):
         return {"uri": object_uri(scene, oid), "type": "manimble.element", "oid": str(oid),
                 "kind": info.get("kind"), "value": str(info.get("value") or "")[:100]}
 
     def object_resolve(self, args):
-        scene, oid, ref = self.object_target(args["document"], args["target"])
+        scene, oid, _, target = self.object_target(args["document"], args["target"])
         if oid is None:
             # The deck's scene list is enough; no render is needed to prove it exists.
             names = {item["name"] for item in self.engine.request("state", timeout=30)["scenes"]}
@@ -493,16 +567,21 @@ class Adapter:
             info = (data.get("objects") or {}).get(oid)
             if info is None:
                 raise ProtocolError("target_missing", "That element is not on this slide")
+            ref, uri = self.bind(scene, data, oid)
+            target = {**target, "uri": uri}
             label = str(info.get("value") or info.get("kind") or oid)[:120]
-        return success({"document": {**self.document, "revision": ref["revision"]},
-                        "object": ref, "label": label})
+        return success({"document": {**self.document, "revision": target["revision"]},
+                        "object": target, "label": label})
 
     def object_context(self, args):
-        scene, oid, ref = self.object_target(args["document"], args["target"])
+        scene, oid, ref, target = self.object_target(args["document"], args["target"])
         data = self.object_scene(scene)
         objects = data.get("objects") or {}
-        if oid is not None and oid not in objects:
-            raise ProtocolError("target_missing", "That element is not on this slide")
+        if oid is not None:
+            if not ref:
+                raise ProtocolError("invalid_target", "This element has no binding; resolve it again")
+            oid = self.follow(scene, data, oid, ref)
+            target = {**target, "uri": object_uri(scene, oid, ref)}
         # Bound the outline: the host caps the whole context at 8 KiB.
         outline = [self.brief_object(scene, item, info) for item, info in list(objects.items())[:24]]
         summary = {"slide": scene, "builds": len(data.get("stops") or []), "objects": outline,
@@ -510,16 +589,18 @@ class Adapter:
         if oid is not None:
             summary["selected"] = self.brief_object(scene, oid, objects[oid])
         source = self.reference(inside(self.deck, data["source"]["file"]), "manimble.source")
-        return success({"contextRef": ref, "summary": summary}, [source])
+        return success({"contextRef": target, "summary": summary}, [source])
 
     def object_edit(self, args, context, control):
-        scene, bound_oid, _ = self.object_target(args.pop("document"), args.pop("target"))
+        scene, bound_oid, ref, _ = self.object_target(args.pop("document"), args.pop("target"))
         pinned = (context.get("contextRef") or {}).get("revision")
         if not isinstance(pinned, str) or not pinned:
             raise ProtocolError("CONTEXT_UNAVAILABLE", "Read the object before editing it")
         if bound_oid is not None:
+            if not ref:
+                raise ProtocolError("invalid_target", "This element has no binding; resolve it again")
             # A bound element cannot be redirected by a model-supplied oid.
-            oid = bound_oid
+            oid = self.follow(scene, self.object_scene(scene), bound_oid, ref)
             args.pop("oid", None)
         else:
             oid = args.pop("oid", None)
@@ -532,7 +613,12 @@ class Adapter:
         payload = {"scene": scene, "oid": oid, "op": op,
                    **{key: value for key, value in args.items() if value is not None},
                    "expected": pinned}
-        return self.write("edit", payload, control)
+        result = self.write("edit", payload, control)
+        if bound_oid is not None and result.get("ok"):
+            # The edit rewrote this object's line; remember its new anchor.
+            self.remember(ref, self.anchor_of(self.object_scene(scene), oid))
+        return result
+
 
     def foreground_call(self, tool, args, context, control):
         if tool == 'image_upload':
