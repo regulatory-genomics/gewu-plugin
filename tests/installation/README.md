@@ -5,11 +5,11 @@ Build the release ZIPs. In the marketplace repository,
 creates the release records, catalog, digest paths, and disposable public key.
 Input entries have `package` and `runtime` metadata JSON paths, `fixture`,
 `installedBytesUpperBound`, and any `resource` / `resourceType` binding.
-The catalog used by the offline runner is copied as `index.v1.json` and
-`index.v1.json.sig` into the test cache; its signed content can be v3.
+The offline runner seeds the current `snapshot.json` tuple from the exact signed
+index/signature bytes. Only the formal `gewu.marketplace/v1` catalog is accepted.
 
 ```sh
-python3 "$GEWU/scripts/check-plugin-clean-install.py" \
+python3 "$GEWU_MARKETPLACE_ROOT/deploy/check-plugin-clean-install.py" \
   --gewu "$GEWU_BIN" --mirror "$SIGNED_MIRROR" --manifest "$TEST_MANIFEST" \
   --public-key "$TEST_PUBLIC_KEY_B64" --out "$EVIDENCE"
 ```

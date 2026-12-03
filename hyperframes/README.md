@@ -25,7 +25,7 @@ the same versioned source and history.
 ## Requirements
 
 - GeWu with `webapp` views and a browser-facing app origin.
-- Install from the signed GeWu marketplace. The `gewu.runtime/v2` target ships
+- Install from the signed GeWu marketplace. The formal `gewu.runtime/v1` target ships
   Node, Chromium, FFmpeg/FFprobe and fonts; the user needs no host Node,
   Chromium, FFmpeg, browser cache or package manager.
 - Source/development installs only may use host dependencies. See `INSTALL.md`.
@@ -41,7 +41,7 @@ web/                 built GeWu Studio host (native Studio + control bridge)
 registry/            pinned blocks/components for catalog.search/add
 tools.schema.json    the exact agent tool schemas
 skills/hyperframes/  the agent skill that teaches the production loop
-release.json         package descriptor for scripts/plugin-release.py
+release.json         package descriptor for Marketplace's publisher/plugin_release.py
 ```
 
 ## Development

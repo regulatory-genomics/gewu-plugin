@@ -72,9 +72,9 @@ def main():
     shutil.copyfile(HERE / "smoke.py", out / "smoke.py")
     version = json.loads((HERE.parent / "plugins/gewu/plugin.json").read_text())["version"]
     (out / "runtime.json").write_text(json.dumps({
-        "schemaVersion": "gewu.runtime/v2", "plugin": "inkscape", "id": "inkscape-headless",
+        "schemaVersion": "gewu.runtime/v1", "plugin": "inkscape", "id": "inkscape-headless",
         "version": version, "target": {"os": "linux", "arch": "x86_64", "libc": "glibc"},
-        "launcher": "bin/launch", "probe": "bin/probe", "installation": {"kind": "ready"},
+        "launcher": "bin/launch", "launcherMode": "adapter", "probe": "bin/probe", "installation": {"kind": "ready"},
         "probeTimeoutSeconds": 90, "capabilities": ["figure-layout", "png", "pdf"],
     }, sort_keys=True) + "\n")
 

@@ -2,7 +2,7 @@
 
 ## 1. Install from the marketplace
 
-Use a GeWu host that supports `gewu.release/v3` and app origins, then select
+Use a GeWu host that supports formal `gewu.release/v1` and app origins, then select
 Hyperframes in **Plugins → Marketplace → Install**. The signed release contains
 the matching Node, Chromium/chrome-headless-shell, FFmpeg/FFprobe, native
 modules and fonts. Do not install Node, Chromium or FFmpeg first; the host checks
@@ -82,7 +82,7 @@ GEWU_APP_SPEC=<plugin>/tests/gui.spec.mjs \
   npm --prefix <gewu>/gewu-gui/tests/browser test -- application-plugin.spec.mjs
 
 # protocol: activate, create, inspect, invalid path, cancel, deactivate
-python3 <gewu>/scripts/plugin-conformance.py \
+python3 <gewu>/sdk/python/conformance.py \
   --package <package> --settings settings.json --workspace <ws> \
   --scenario <plugin>/fixtures/contract.json --schema-root <gewu>/gewu-protocol/schema
 

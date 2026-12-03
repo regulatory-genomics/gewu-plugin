@@ -110,8 +110,13 @@ and unpacker digests in `build-release.py`. For a Linux host, build with:
 ```sh
 python3 manimble/build-release.py --target gewu-linux \
   --pixi-pack /path/to/pixi-pack --pixi-unpack /path/to/pixi-unpack \
-  --gewu-scripts /path/to/GeWu/scripts --out /tmp/manimble-release
+  --gewu-root /path/to/GeWu --marketplace-root /path/to/gewu-marketplace \
+  --minimum-system-version "$MINIMUM_TESTED_SYSTEM_VERSION" \
+  --installed-bytes-upper-bound "$FINAL_DISK_BUDGET_BYTES" --out /tmp/manimble-release
 ```
+
+Measure the minimum supported glibc/macOS version and final unpacked disk budget;
+the builder does not infer either from the development host.
 
 The following managed/external instructions apply to legacy releases and
 development setups. They are not prerequisites for the new bundled release.

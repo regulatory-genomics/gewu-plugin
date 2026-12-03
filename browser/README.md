@@ -233,6 +233,7 @@ The package zip contains the adapter, Preview assets, tool schema, skill and the
 vendored GeWu stdio helper:
 
 ```sh
+export GEWU_ROOT=/path/to/GeWu GEWU_MARKETPLACE_ROOT=/path/to/gewu-marketplace
 scripts/build-release.sh /tmp/gewu-browser-release
 ```
 
@@ -240,22 +241,29 @@ or the equivalent explicit command:
 
 ```sh
 find plugin -name __pycache__ -type d -prune -exec rm -rf {} +
-python3 /data3/litian/projects/GeWu/scripts/plugin-release.py \
+python3 "$GEWU_MARKETPLACE_ROOT/publisher/plugin_release.py" \
   --descriptor plugin/release.json \
   --source-root plugin \
-  --sdk-root /data3/litian/projects/GeWu/sdk/python \
+  --sdk-root "$GEWU_ROOT/sdk/python" \
   --out /tmp/gewu-browser-release
 ```
 
 The runtime zip contains Python, Playwright and Chromium. Build it on the target
-platform, then pack it with `scripts/plugin-runtime.py`:
+platform, then pack it with Marketplace's `publisher/plugin_runtime.py`:
 
 ```sh
 runtime/build-runtime.sh /tmp/gewu-browser-runtime
-python3 /data3/litian/projects/GeWu/scripts/plugin-runtime.py \
+python3 "$GEWU_MARKETPLACE_ROOT/publisher/plugin_runtime.py" \
+  --schema-root "$GEWU_ROOT/gewu-protocol/schema" \
+  --minimum-system-version "$MINIMUM_TESTED_SYSTEM_VERSION" \
   --root /tmp/gewu-browser-runtime \
   --out /tmp/gewu-browser-runtime-release
 ```
+
+Set `MINIMUM_TESTED_SYSTEM_VERSION` to the measured glibc/macOS minimum, not
+the builder's current version. The wrapper accepts
+`OUT RUNTIME_ROOT MINIMUM_SYSTEM_VERSION [INSTALLED_BYTES_UPPER_BOUND]`;
+Pixi payloads require the final installed byte budget.
 
 The runtime layout is:
 

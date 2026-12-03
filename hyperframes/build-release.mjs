@@ -3,10 +3,10 @@
  * Builds the release package (no runtime is bundled).
  *
  * Usage:
- *   bun build-release.mjs --base-url https://plugin.example.cn --gewu <gewu-checkout> \
+ *   bun build-release.mjs --base-url https://plugin.example.cn --gewu <gewu-checkout> --marketplace-root <marketplace-checkout> \
  *     [--allow-dirty] [--out dist/release]
  *
- * The package archive is produced by GeWu's deterministic packager; the runtime
+ * The package archive is produced by Marketplace's deterministic packager; the runtime
  * plan declares an external provider only, and INSTALL.md tells the operator
  * which host dependencies to install.
  */
@@ -25,6 +25,7 @@ const value = (name, fallback) => {
         })());
 };
 const gewu = resolve(value("--gewu")),
+  marketplace = resolve(value("--marketplace-root")),
   base = value("--base-url"),
   allowDirty = args.includes("--allow-dirty");
 const out = resolve(value("--out", join(import.meta.dirname, "dist/release")));
@@ -39,7 +40,7 @@ await mkdir(out, { recursive: true });
 run(
   "python3",
   [
-    join(gewu, "scripts/plugin-release.py"),
+    join(marketplace, "publisher/plugin_release.py"),
     "--descriptor",
     join(staged, "release.json"),
     "--source-root",

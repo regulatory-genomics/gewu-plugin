@@ -55,8 +55,8 @@ From this directory, build a local package with the host's matching Python SDK
 (use a fresh output directory):
 
 ```sh
-python3 "$GEWU/scripts/plugin-release.py" --descriptor release.json --source-root . \
-  --sdk-root "$GEWU/sdk/python" --add-dir "engine=$PWD/engine" --out /path/to/build
+python3 "$GEWU_MARKETPLACE_ROOT/publisher/plugin_release.py" --descriptor release.json --source-root . \
+  --sdk-root "$GEWU_ROOT/sdk/python" --add-dir "engine=$PWD/engine" --out /path/to/build
 unzip /path/to/build/manimble-0.2.4.package.zip -d /path/to/staging/manimble
 gewu plugin install /path/to/staging/manimble
 gewu plugin check manimble --probe --workspace /path/to/workspace --settings /path/to/settings.json \

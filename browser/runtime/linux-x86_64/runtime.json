@@ -5,6 +5,8 @@
   "plugin": "gewu-browser",
   "target": {"os": "linux", "arch": "x86_64", "libc": "glibc"},
   "launcher": "bin/launch",
+  "launcherMode": "adapter",
+  "installation": {"kind": "ready"},
   "probe": "bin/probe",
   "capabilities": ["chromium", "playwright", "managed-browser"]
 }

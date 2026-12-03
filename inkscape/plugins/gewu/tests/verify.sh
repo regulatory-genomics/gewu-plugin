@@ -17,7 +17,7 @@ echo "Verification artifacts: $run"
 "$PY" "$plugin/package.py" --sdk-root "$GEWU_ROOT/sdk/python" --out "$run/package"
 mkdir -p "$run/workspace/figure" "$run/home"
 "$PY" -c 'import json,os; print(json.dumps({"inkscapeExecutable":os.environ["INKSCAPE_BIN"],"editorMode":"legacy"}))' > "$run/settings.json"
-"$PY" "$GEWU_ROOT/scripts/plugin-conformance.py" --package "$run/package" --workspace "$run/workspace" \
+"$PY" "$GEWU_ROOT/sdk/python/conformance.py" --package "$run/package" --workspace "$run/workspace" \
   --settings "$run/settings.json" --scenario "$plugin/tests/conformance.json" --schema-root "$GEWU_ROOT/gewu-protocol/schema"
 HOME="$run/home" "$GEWU_BIN" --no-update-check plugin install "$run/package"
 HOME="$run/home" "$GEWU_BIN" --no-update-check plugin check inkscape --probe --workspace "$run/workspace" \

@@ -33,7 +33,7 @@ try {
   execFileSync(
     process.env.PYTHON ?? "python3",
     [
-      join(gewu, "scripts/plugin-conformance.py"),
+      join(gewu, "sdk/python/conformance.py"),
       "--package",
       pkg,
       "--settings",

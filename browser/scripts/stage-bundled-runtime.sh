@@ -95,12 +95,13 @@ import json, sys
 from pathlib import Path
 plugin = json.loads(Path(sys.argv[1]).read_text())
 manifest = {
-    "schemaVersion": "gewu.runtime/v2",
+    "schemaVersion": "gewu.runtime/v1",
     "id": "gewu-browser-runtime",
     "version": plugin["version"],
     "plugin": plugin["id"],
     "target": {"os": "linux", "arch": "x86_64", "libc": "glibc"},
     "launcher": "bin/launch",
+    "launcherMode": "adapter",
     "probe": "bin/probe",
     "installation": {"kind": "ready"},
     "capabilities": ["chromium", "playwright", "managed-browser"],

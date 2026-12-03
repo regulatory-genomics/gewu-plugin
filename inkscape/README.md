@@ -136,9 +136,15 @@ returned or cancelled there before native mode opens the document.
 .runtime/bin/python runtime/build.py \
   --inkscape-root /path/to/extracted/squashfs-root --out /new/runtime-tree
 bash plugins/gewu/tests/verify_clean_runtime.sh /new/runtime-tree
-python "$GEWU_ROOT/scripts/plugin-runtime.py" \
+python "$GEWU_MARKETPLACE_ROOT/publisher/plugin_runtime.py" \
+  --schema-root "$GEWU_ROOT/gewu-protocol/schema" \
+  --minimum-system-version "$MINIMUM_TESTED_SYSTEM_VERSION" \
   --root /new/runtime-tree --out /new/runtime-artifacts
 ```
+
+Set `GEWU_MARKETPLACE_ROOT` to the Marketplace checkout and provide the measured
+glibc/macOS minimum. The Marketplace GUI verification uses a disposable signing
+key, never the official publication key.
 
 The builder materializes symlinks, records executable/library provenance and
 keeps third-party notices. The external provider is probed first, with a signed

@@ -31,7 +31,10 @@ def main():
     parser.add_argument("--pixi-pack", type=Path, required=True)
     parser.add_argument("--pixi-unpack", type=Path, required=True)
     parser.add_argument("--target", choices=TARGETS, required=True)
-    parser.add_argument("--gewu-scripts", type=Path, required=True)
+    parser.add_argument("--gewu-root", type=Path, required=True)
+    parser.add_argument("--marketplace-root", type=Path, required=True)
+    parser.add_argument("--minimum-system-version", required=True, help="Minimum tested glibc or macOS version")
+    parser.add_argument("--installed-bytes-upper-bound", required=True, type=int, help="Final unpacked Pixi environment disk budget")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--tex-root", type=Path, help="Verified relocatable TeX environment for the optional profile")
     parser.add_argument("--allow-dirty", action="store_true")
@@ -41,7 +44,7 @@ def main():
             if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
                 parser.error(f"unexpected SHA-256 for pixi-pack v0.7.12 tool: {path}")
     descriptor = json.loads((HERE / "release.json").read_text())
-    scripts = args.gewu_scripts.resolve()
+    publisher = args.marketplace_root.resolve() / "publisher"
     out = args.out.resolve()
     if out.exists():
         parser.error(f"output already exists: {out}")
@@ -71,22 +74,25 @@ def main():
             shutil.copytree(args.tex_root, runtime / "tex")
             capabilities.append("tex")
         (runtime / "runtime.json").write_text(json.dumps({
-            "schemaVersion": "gewu.runtime/v2", "id": "manimble-runtime",
+            "schemaVersion": "gewu.runtime/v1", "id": "manimble-runtime",
             "plugin": "manimble", "version": descriptor["version"], "target": TARGETS[args.target],
-            "launcher": "bin/launch", "probe": "bin/probe", "probeTimeoutSeconds": 240,
+            "launcher": "bin/launch", "launcherMode": "adapter", "probe": "bin/probe", "probeTimeoutSeconds": 240,
             "capabilities": capabilities,
             "installation": {"kind": "pixi-pack", "archive": "payload/environment.tar",
                              "unpacker": "tools/pixi-unpack", "environmentName": "env"},
         }, sort_keys=True) + "\n")
         subprocess.run([
-            sys.executable, str(scripts / "plugin-release.py"), "--descriptor", str(HERE / "release.json"),
-            "--source-root", str(HERE), "--sdk-root", str(scripts.parent / "sdk/python"),
+            sys.executable, str(publisher / "plugin_release.py"), "--descriptor", str(HERE / "release.json"),
+            "--source-root", str(HERE), "--sdk-root", str(args.gewu_root.resolve() / "sdk/python"),
             "--out", str(out / "package"), "--add-dir", f"engine={HERE / 'engine'}",
             *(["--allow-dirty"] if args.allow_dirty else []),
         ], check=True)
         subprocess.run([
-            sys.executable, str(scripts / "plugin-runtime.py"), "--root", str(runtime),
+            sys.executable, str(publisher / "plugin_runtime.py"), "--root", str(runtime),
             "--out", str(out / "runtime"), "--profile", "tex" if args.tex_root else "core",
+            "--schema-root", str(args.gewu_root.resolve() / "gewu-protocol/schema"),
+            "--minimum-system-version", args.minimum_system_version,
+            "--installed-bytes-upper-bound", str(args.installed_bytes_upper_bound),
         ], check=True)
 
 

@@ -55,9 +55,9 @@ def main():
         (out / "bin" / name).chmod(0o755)
     shutil.copy2(HERE / "smoke.py", out / "smoke.py")
     version = json.loads((HERE.parent / "plugin.json").read_text())["version"]
-    (out / "runtime.json").write_text(json.dumps({"schemaVersion": "gewu.runtime/v2", "id": "paper-runtime",
+    (out / "runtime.json").write_text(json.dumps({"schemaVersion": "gewu.runtime/v1", "id": "paper-runtime",
         "plugin": "paper", "version": version, "target": TARGETS[args.target], "launcher": "bin/launch",
-        "probe": "bin/probe", "installation": {"kind": "ready"}, "probeTimeoutSeconds": 120,
+        "launcherMode": "adapter", "probe": "bin/probe", "installation": {"kind": "ready"}, "probeTimeoutSeconds": 120,
         "capabilities": capabilities}, sort_keys=True) + "\n")
 
 

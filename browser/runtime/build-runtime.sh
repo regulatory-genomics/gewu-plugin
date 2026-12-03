@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stage a runtime tree that can be packed with scripts/plugin-runtime.py.
+# Stage a runtime tree for Marketplace's publisher/plugin_runtime.py.
 #
 # The tree is relocatable: bin/python wraps the host Python, adds the bundled
 # site-packages and points Playwright at the bundled Chromium. A fully
